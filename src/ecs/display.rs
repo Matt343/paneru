@@ -105,7 +105,7 @@ fn display_change_handler(
 pub(crate) fn reconcile_displays(
     mut messages: MessageReader<Event>,
     workspaces: Query<(&LayoutStrip, Entity, Option<&ChildOf>)>,
-    mut displays: Query<(&mut Display, Entity)>,
+    mut displays: Query<(&mut Display, Entity, Has<ActiveDisplayMarker>)>,
     active_strips: Query<Entity, (With<LayoutStrip>, With<ActiveWorkspaceMarker>)>,
     window_manager: Res<WindowManager>,
     mut retries: Local<u8>,
@@ -158,7 +158,7 @@ pub(crate) fn reconcile_displays(
 
     let existing_displays: HashMap<CGDirectDisplayID, _> = displays
         .iter()
-        .map(|(display, workspaces)| (display.id(), (display, workspaces)))
+        .map(|(display, entity, active)| (display.id(), (display, entity, active)))
         .collect();
 
     let present_ids = present_displays.keys().copied().collect::<HashSet<_>>();
@@ -166,7 +166,7 @@ pub(crate) fn reconcile_displays(
 
     // Displays that vanished while we were away (e.g. unplugged during sleep).
     for display_id in existing_ids.difference(&present_ids) {
-        let Some((display, _)) = existing_displays.get(display_id) else {
+        let Some((display, _, _)) = existing_displays.get(display_id) else {
             error!("Unable to find removed display: {display_id}");
             continue;
         };
@@ -232,61 +232,80 @@ fn add_display(
 fn remove_display(
     display: &Display,
     workspaces: &Query<(&LayoutStrip, Entity, Option<&ChildOf>)>,
-    displays: &Query<(&mut Display, Entity)>,
+    displays: &Query<(&mut Display, Entity, Has<ActiveDisplayMarker>)>,
     commands: &mut Commands,
 ) {
     let display_id = display.id();
     debug!("Display Removed: {display_id:?}");
-    let Some((display, display_entity)) = displays
+    let Some((_display, display_entity, _)) = displays
         .into_iter()
-        .find(|(display, _)| display.id() == display_id)
+        .find(|(display, _, _)| display.id() == display_id)
     else {
         error!("Unable to find removed display!");
         return;
     };
 
+    // Pick the best remaining display as an immediate fallback (active first, then any).
+    // Reparenting immediately means no layout state is lost when a display disappears;
+    // `reparent_existing_workspaces` in `add_display` moves them back if the display returns.
+    let fallback_entity = displays
+        .iter()
+        .filter(|(_, entity, _)| *entity != display_entity)
+        .max_by_key(|(_, _, active)| u8::from(*active))
+        .map(|(_, entity, _)| entity);
+
     for (strip, entity, _) in workspaces
         .into_iter()
         .filter(|(_, _, child)| child.is_some_and(|child| child.parent() == display_entity))
     {
-        let display_id = display.id();
-        debug!(
-            "orphaning strip {} after removal of display {display_id}.",
-            strip.id(),
-        );
-        let timeout = Timeout::new(
-            Duration::from_secs(ORPHANED_SPACES_TIMEOUT_SEC),
-            Some(format!(
-                "Orphaned strip {} ({strip}) could not be re-inserted after {ORPHANED_SPACES_TIMEOUT_SEC}s.",
-                strip.id()
-            )),
-            commands,
-        );
-        if let Ok(mut commands) = commands.get_entity(entity) {
-            commands.try_insert(timeout);
-        }
-        if let Ok(mut commands) = commands.get_entity(display_entity) {
-            commands.detach_child(entity);
+        let strip_id = strip.id();
+        if let Some(fallback) = fallback_entity {
+            debug!(
+                "reparenting strip {strip_id} to display {fallback:?} after removal of display {display_id}.",
+            );
+            if let Ok(mut cmd) = commands.get_entity(entity) {
+                cmd.try_remove::<ChildOf>()
+                    .try_insert(ChildOf(fallback))
+                    .try_insert(RefreshWindowSizes::default());
+            }
+        } else {
+            // No remaining displays — orphan with timeout as a last resort.
+            debug!(
+                "orphaning strip {strip_id} after removal of display {display_id} (no remaining display).",
+            );
+            let timeout = Timeout::new(
+                Duration::from_secs(ORPHANED_SPACES_TIMEOUT_SEC),
+                Some(format!(
+                    "Orphaned strip {strip_id} ({strip}) could not be re-inserted after {ORPHANED_SPACES_TIMEOUT_SEC}s.",
+                )),
+                commands,
+            );
+            if let Ok(mut cmd) = commands.get_entity(entity) {
+                cmd.try_insert(timeout);
+            }
+            if let Ok(mut cmd) = commands.get_entity(display_entity) {
+                cmd.detach_child(entity);
+            }
         }
     }
 
-    if let Ok(mut commands) = commands.get_entity(display_entity) {
-        commands.try_despawn();
+    if let Ok(mut cmd) = commands.get_entity(display_entity) {
+        cmd.try_despawn();
     }
 }
 
 #[instrument(level = Level::DEBUG, skip_all, fields(display_id))]
 fn move_display(
     display_id: CGDirectDisplayID,
-    displays: &mut Query<(&mut Display, Entity)>,
+    displays: &mut Query<(&mut Display, Entity, Has<ActiveDisplayMarker>)>,
     window_manager: &Res<WindowManager>,
     existing_strips: &Query<(&LayoutStrip, Entity, Option<&ChildOf>)>,
     commands: &mut Commands,
 ) {
     debug!("Display Moved: {display_id:?}");
-    let Some((mut display, display_entity)) = displays
+    let Some((mut display, display_entity, _)) = displays
         .iter_mut()
-        .find(|(display, _)| display.id() == display_id)
+        .find(|(display, _, _)| display.id() == display_id)
     else {
         error!("Unable to find moved display!");
         return;

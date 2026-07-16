@@ -25,6 +25,17 @@ use crate::platform::{Pid, ProcessSerialNumber, WinID, WorkspaceId};
 pub const STATE_FILE_NAME: &str = "state.json";
 const SUPPORTED_STATE_VERSION: u32 = 2;
 
+/// A stable string key identifying a display topology (sorted `display_id@WxH` tuples).
+/// Used to match state snapshots to the current hardware configuration at startup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplayTopologyFingerprint(String);
+
+impl DisplayTopologyFingerprint {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Resource)]
 pub struct PaneruState {
     pub version: u32,
@@ -313,6 +324,71 @@ impl PaneruState {
         }
     }
 
+    /// Derives a fingerprint from the `SavedDisplay` list already embedded in this state.
+    pub fn topology_fingerprint(&self) -> DisplayTopologyFingerprint {
+        Self::fingerprint_from_entries(self.displays.iter().map(|d| {
+            (
+                d.display_id,
+                d.bounds.max_x - d.bounds.min_x,
+                d.bounds.max_y - d.bounds.min_y,
+            )
+        }))
+    }
+
+    /// Derives a fingerprint directly from the live `present_displays()` result.
+    /// Called at startup before any ECS display entities exist.
+    pub fn fingerprint_from_present_displays(
+        present: &[(Display, Vec<WorkspaceId>)],
+    ) -> DisplayTopologyFingerprint {
+        Self::fingerprint_from_entries(present.iter().map(|(d, _)| {
+            let b = d.bounds();
+            (d.id(), b.max.x - b.min.x, b.max.y - b.min.y)
+        }))
+    }
+
+    fn fingerprint_from_entries(
+        entries: impl Iterator<Item = (u32, i32, i32)>,
+    ) -> DisplayTopologyFingerprint {
+        let mut v: Vec<_> = entries.collect();
+        v.sort_unstable();
+        DisplayTopologyFingerprint(
+            v.iter()
+                .map(|(id, w, h)| format!("{id}@{w}x{h}"))
+                .collect::<Vec<_>>()
+                .join("-"),
+        )
+    }
+
+    /// Returns the path for a topology-keyed snapshot file.
+    fn snapshot_file_path(fingerprint: &DisplayTopologyFingerprint) -> PathBuf {
+        xdg::BaseDirectories::with_prefix("paneru")
+            .get_state_file(format!("snapshots/{}.json", fingerprint.0))
+            .expect("XDG state directory should be available")
+    }
+
+    /// Loads the snapshot saved for the given display topology, if one exists.
+    pub fn load_topology_snapshot(fingerprint: &DisplayTopologyFingerprint) -> Option<Self> {
+        if fingerprint.is_empty() {
+            return None;
+        }
+        Self::load_from_file(&Self::snapshot_file_path(fingerprint))
+    }
+
+    /// Saves this state as a topology-keyed snapshot alongside the main state file.
+    /// A no-op if the state has no display information to derive a fingerprint from.
+    fn save_as_topology_snapshot(&self) {
+        let fingerprint = self.topology_fingerprint();
+        if fingerprint.is_empty() {
+            return;
+        }
+        let path = Self::snapshot_file_path(&fingerprint);
+        if let Err(e) = self.save_to_file(&path) {
+            warn!("Failed to save topology snapshot: {e}");
+        } else {
+            debug!("Topology snapshot saved to {}", path.display());
+        }
+    }
+
     pub fn save_to_file(&self, path: &Path) -> Result<(), std::io::Error> {
         let json = serde_json::to_string_pretty(self).map_err(|e| {
             error!("Failed to serialize state: {e}");
@@ -559,6 +635,7 @@ pub fn periodic_state_save(
     } else {
         debug!("State saved to {}", path.display());
     }
+    state.save_as_topology_snapshot();
 }
 
 #[allow(clippy::needless_pass_by_value)]
@@ -576,5 +653,6 @@ pub fn cleanup_on_exit(
         if let Err(e) = state.save_to_file(&path) {
             error!("Failed to save state on exit: {e}");
         }
+        state.save_as_topology_snapshot();
     }
 }

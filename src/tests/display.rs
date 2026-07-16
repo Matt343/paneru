@@ -438,16 +438,27 @@ fn test_wake_reconciles_unplugged_display() {
                 .count();
             assert_eq!(displays, 1, "reconcile should despawn the vanished display");
 
-            // The external display's workspace must be orphaned, not lost.
-            let orphan = world
-                .query::<(&LayoutStrip, Option<&ChildOf>, Has<Timeout>)>()
+            let remaining_display = world
+                .query_filtered::<Entity, With<Display>>()
+                .single(world)
+                .expect("one display should remain");
+
+            // When a remaining display exists the workspace must be immediately
+            // reparented there (no orphan timeout) so no layout state is lost.
+            let strip = world
+                .query::<(&LayoutStrip, &ChildOf, Has<Timeout>)>()
                 .iter(world)
                 .find(|(strip, _, _)| strip.id() == EXT_WORKSPACE_ID)
-                .map(|(_, child, timeout)| (child.is_some(), timeout));
-            let (has_parent, has_timeout) =
-                orphan.expect("external workspace strip should still exist");
-            assert!(!has_parent, "orphaned workspace should have no parent");
-            assert!(has_timeout, "orphaned workspace should carry a timeout");
+                .map(|(_, child, timeout)| (child.parent(), timeout));
+            let (parent, has_timeout) = strip.expect("external workspace strip should still exist");
+            assert_eq!(
+                parent, remaining_display,
+                "workspace should be reparented to the remaining display"
+            );
+            assert!(
+                !has_timeout,
+                "reparented workspace should not carry a timeout"
+            );
         })
         .run(commands);
 }
