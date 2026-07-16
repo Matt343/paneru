@@ -55,13 +55,16 @@ fn test_multi_display_lifecycle() {
                 query.single(world).expect("should have one workspace")
             };
             let workspace = world.entity(workspace_entity);
+            // When no display remains (sleep / all monitors gone), the strip is
+            // detached WITHOUT a timeout so windows are never floated.
+            // reparent_existing_workspaces reclaims it when the display returns.
             assert!(
-                workspace.get::<Timeout>().is_some(),
-                "orphaned workspace should have a timeout"
+                workspace.get::<Timeout>().is_none(),
+                "no-fallback strip should not carry a timeout"
             );
             assert!(
                 workspace.get::<ChildOf>().is_none(),
-                "orphaned workspace should have no parent"
+                "no-fallback strip should have no parent"
             );
             state.add_display(
                 TEST_DISPLAY_ID,
@@ -143,13 +146,14 @@ fn test_multi_workspace_orphaning() {
                 .collect::<Vec<_>>();
             for &ws in &workspace_entities {
                 let entity: EntityRef = world.entity(ws);
+                // No remaining display: strip detached without a timeout.
                 assert!(
-                    entity.get::<Timeout>().is_some(),
-                    "each workspace should have a timeout"
+                    entity.get::<Timeout>().is_none(),
+                    "each no-fallback workspace should have no timeout"
                 );
                 assert!(
                     entity.get::<ChildOf>().is_none(),
-                    "each workspace should have no parent"
+                    "each no-fallback workspace should have no parent"
                 );
             }
         })
@@ -438,27 +442,18 @@ fn test_wake_reconciles_unplugged_display() {
                 .count();
             assert_eq!(displays, 1, "reconcile should despawn the vanished display");
 
-            let remaining_display = world
-                .query_filtered::<Entity, With<Display>>()
-                .single(world)
-                .expect("one display should remain");
-
-            // When a remaining display exists the workspace must be immediately
-            // reparented there (no orphan timeout) so no layout state is lost.
-            let strip = world
-                .query::<(&LayoutStrip, &ChildOf, Has<Timeout>)>()
+            // The external display's workspace must be orphaned (not lost) so
+            // find_orphaned_workspaces can reparent it once macOS confirms the
+            // space migration to the remaining display.
+            let orphan = world
+                .query::<(&LayoutStrip, Option<&ChildOf>, Has<Timeout>)>()
                 .iter(world)
                 .find(|(strip, _, _)| strip.id() == EXT_WORKSPACE_ID)
-                .map(|(_, child, timeout)| (child.parent(), timeout));
-            let (parent, has_timeout) = strip.expect("external workspace strip should still exist");
-            assert_eq!(
-                parent, remaining_display,
-                "workspace should be reparented to the remaining display"
-            );
-            assert!(
-                !has_timeout,
-                "reparented workspace should not carry a timeout"
-            );
+                .map(|(_, child, timeout)| (child.is_some(), timeout));
+            let (has_parent, has_timeout) =
+                orphan.expect("external workspace strip should still exist");
+            assert!(!has_parent, "orphaned workspace should have no parent");
+            assert!(has_timeout, "orphaned workspace should carry a timeout");
         })
         .run(commands);
 }
