@@ -524,6 +524,9 @@ impl SpawnCommandsExt for Commands<'_, '_> {
 pub fn setup_bevy_app(sender: EventSender, receiver: Receiver<Event>) -> Result<BevyApp> {
     let window_manager: Box<dyn WindowManagerApi> = Box::new(WindowManagerOS::new(sender.clone()));
     let watcher = window_manager.setup_config_watcher(CONFIGURATION_FILE.as_path())?;
+    // Query the live display topology before window_manager is moved into the Bevy resource.
+    // Used below to prefer the topology-matched snapshot over the generic state file.
+    let present_displays = window_manager.present_displays();
 
     let mut app = BevyApp::new();
 
@@ -560,9 +563,15 @@ pub fn setup_bevy_app(sender: EventSender, receiver: Receiver<Event>) -> Result<
         .insert_non_send(menu_bar_manager)
         .insert_non_send(receiver);
 
-    if let Some(previous_state) =
-        PaneruState::load_from_file(&PaneruState::default_state_file_path())
-    {
+    let previous_state = {
+        let fingerprint = PaneruState::fingerprint_from_present_displays(&present_displays);
+        // Prefer a topology-matched snapshot (saved under the current display config)
+        // so that reconnecting a monitor restores the layout from before it was unplugged,
+        // even if the generic state.json was overwritten while on a different topology.
+        PaneruState::load_topology_snapshot(&fingerprint)
+            .or_else(|| PaneruState::load_from_file(&PaneruState::default_state_file_path()))
+    };
+    if let Some(previous_state) = previous_state {
         app.insert_resource(previous_state);
     }
 

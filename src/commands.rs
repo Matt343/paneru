@@ -19,8 +19,8 @@ use crate::ecs::layout::{Column, LayoutStrip, StackItem, clamp_origin_to_viewpor
 use crate::ecs::params::{ActiveDisplay, ActiveDisplayMut, Windows};
 use crate::ecs::{
     ActiveDisplayMarker, ActiveWorkspaceMarker, Bounds, DockPosition, FocusedMarker,
-    FullWidthMarker, NativeFullscreenMarker, SelectedVirtualMarker, SendMessageTrigger,
-    SpawnCommandsExt, Timeout, Unmanaged,
+    FullWidthMarker, NativeFullscreenMarker, RefreshWindowSizes, SelectedVirtualMarker,
+    SendMessageTrigger, SpawnCommandsExt, Timeout, Unmanaged,
 };
 use crate::events::Event;
 use crate::manager::{Application, Display, Origin, Size, Window, WindowManager, origin_from};
@@ -113,6 +113,10 @@ pub enum Operation {
     /// Flips `FloatingLayer`, raises the other windows in the new top tier,
     /// and focuses the tier's last-focused window.
     ToggleFloatingLayer,
+    /// Reparents all virtual strips of the active native workspace to the next
+    /// display in the sorted cycle. Useful for reassigning workspaces after
+    /// a monitor is reconnected or its display ID changes.
+    WorkspaceToNextDisplay,
 }
 
 /// Defines operations that can be performed on the mouse.
@@ -134,6 +138,58 @@ pub enum Command {
     /// A command to restart the window manager service.
     Restart,
     PrintState,
+}
+
+/// Reparents all virtual strips of the active native workspace to the next display
+/// in the sorted cycle (by display ID). All strips sharing the same native workspace ID
+/// move together, so the full virtual workspace set (all virtual indexes) migrates as a unit.
+#[allow(clippy::needless_pass_by_value)]
+fn workspace_to_next_display(
+    mut messages: MessageReader<Event>,
+    active_display: ActiveDisplay,
+    all_displays: Query<(&Display, Entity, Has<ActiveDisplayMarker>)>,
+    workspaces: Query<(Entity, &LayoutStrip, &ChildOf)>,
+    mut commands: Commands,
+) {
+    if filter_window_operations(&mut messages, |op| {
+        matches!(op, Operation::WorkspaceToNextDisplay)
+    })
+    .next()
+    .is_none()
+    {
+        return;
+    }
+
+    let workspace_id = active_display.active_strip().id();
+    let current_display_entity = active_display.entity();
+
+    let mut sorted_displays: Vec<_> = all_displays.iter().collect();
+    if sorted_displays.len() < 2 {
+        debug!("Only one display present; cannot reparent workspace.");
+        return;
+    }
+    sorted_displays.sort_by_key(|(d, _, _)| d.id());
+    let current_pos = sorted_displays
+        .iter()
+        .position(|(_, e, _)| *e == current_display_entity)
+        .unwrap_or(0);
+    let next_pos = (current_pos + 1) % sorted_displays.len();
+    let (_, next_entity, _) = sorted_displays[next_pos];
+
+    for (strip_entity, strip, child) in &workspaces {
+        if strip.id() == workspace_id && child.parent() == current_display_entity {
+            debug!(
+                "Moving workspace {} (virtual {}) to next display.",
+                strip.id(),
+                strip.virtual_index
+            );
+            if let Ok(mut cmd) = commands.get_entity(strip_entity) {
+                cmd.try_remove::<ChildOf>()
+                    .try_insert(ChildOf(next_entity))
+                    .try_insert(RefreshWindowSizes::default());
+            }
+        }
+    }
 }
 
 pub fn register_commands(app: &mut bevy::app::App) {
@@ -160,6 +216,7 @@ pub fn register_commands(app: &mut bevy::app::App) {
             command_toggle_floating_layer,
             command_swap_focus,
             snap_window,
+            workspace_to_next_display,
         ),
     );
 }
