@@ -20,9 +20,12 @@ use tracing::{error, info, warn};
 use self::decorations::BorderRadiusOption;
 use self::swipe::SwipeGestureDirection;
 use crate::{
-    commands::{Command, Direction, MouseMove, MoveFocus, Operation, ResizeDirection},
+    commands::{
+        Command, Direction, Matcher, MouseMove, MoveFocus, Operation, Predicate, ResizeDirection,
+        Selector,
+    },
     manager::ProcessApi,
-    platform::{Modifiers, OSStatus, macos_major_version},
+    platform::{Modifiers, OSStatus, WinID, macos_major_version},
 };
 use crate::{
     errors::{Error, Result},
@@ -356,7 +359,21 @@ pub fn parse_command(argv: &[&str]) -> Result<Command> {
 
     let out = match cmd {
         "printstate" => Command::PrintState,
-        "window" => Command::Window(parse_operation(&argv[1..])?),
+        "window" => {
+            // Trailing `key:value` (and bare `focused`/`mouse`) tokens form the
+            // target selector; the leading tokens are the operation. Keybinding
+            // keys split on `_` never contain `:`, so they always resolve to the
+            // focused window — selectors are effectively CLI/IPC-only.
+            let rest = &argv[1..];
+            let split = rest
+                .iter()
+                .position(|token| is_selector_token(token))
+                .unwrap_or(rest.len());
+            let (op_tokens, selector_tokens) = rest.split_at(split);
+            let op = parse_operation(op_tokens)?;
+            let target = parse_selector(selector_tokens)?;
+            Command::Window { op, target }
+        }
         "mouse" => Command::Mouse(parse_mouse_move(&argv[1..])?),
         "quit" => Command::Quit,
         "restart" => Command::Restart,
@@ -368,6 +385,71 @@ pub fn parse_command(argv: &[&str]) -> Result<Command> {
         }
     };
     Ok(out)
+}
+
+/// Returns true if a token is a selector predicate rather than an operation token.
+/// Predicates are either `key:value` pairs or the bare keywords `focused` / `mouse`.
+fn is_selector_token(token: &str) -> bool {
+    token.contains(':') || matches!(token, "focused" | "mouse")
+}
+
+/// Parses a list of selector tokens into a [`Selector`] (an AND of predicates).
+/// An empty list yields the default focused-window selector.
+fn parse_selector(tokens: &[&str]) -> Result<Selector> {
+    let predicates = tokens
+        .iter()
+        .map(|token| parse_predicate(token))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Selector(predicates))
+}
+
+/// Parses a single selector token like `id:123`, `bundle:com.apple.Terminal`,
+/// `title:~Slack`, `tag:work`, or the bare keywords `focused` / `mouse`.
+fn parse_predicate(token: &str) -> Result<Predicate> {
+    match token {
+        "focused" => return Ok(Predicate::Focused),
+        "mouse" => return Ok(Predicate::Mouse),
+        _ => {}
+    }
+
+    let (key, value) = token.split_once(':').ok_or_else(|| {
+        Error::InvalidConfig(format!(
+            "{}: invalid selector token '{token}'",
+            function_name!()
+        ))
+    })?;
+
+    let predicate = match key {
+        "id" => {
+            let id = value.parse::<WinID>().map_err(|_| {
+                Error::InvalidConfig(format!("{}: invalid window id '{value}'", function_name!()))
+            })?;
+            Predicate::Id(id)
+        }
+        "bundle" => Predicate::Bundle(parse_matcher(value)?),
+        "app" => Predicate::App(parse_matcher(value)?),
+        "title" => Predicate::Title(parse_matcher(value)?),
+        "role" => Predicate::Role(parse_matcher(value)?),
+        "tag" => Predicate::Tag(value.to_string()),
+        _ => {
+            return Err(Error::InvalidConfig(format!(
+                "{}: unknown selector key '{key}'",
+                function_name!()
+            )));
+        }
+    };
+    Ok(predicate)
+}
+
+/// Parses a matcher value: a leading `~` marks a regex, otherwise exact match.
+fn parse_matcher(raw: &str) -> Result<Matcher> {
+    if let Some(pattern) = raw.strip_prefix('~') {
+        Regex::new(pattern)
+            .map(Matcher::Regex)
+            .map_err(|e| Error::InvalidConfig(format!("invalid regex '{pattern}': {e}")))
+    } else {
+        Ok(Matcher::Exact(raw.to_string()))
+    }
 }
 
 /// `Config` manages the application's configuration, including options, keybindings, and window-specific parameters.
@@ -1748,64 +1830,100 @@ index = 1
     let keycode = find_key('t');
     assert!(matches!(
         config.find_keybind(keycode, Modifiers::ALT | Modifiers::CTRL),
-        Some(Command::Window(Operation::Manage))
+        Some(Command::Window {
+            op: Operation::Manage,
+            ..
+        })
     ));
 
     assert!(matches!(
         config.find_keybind(keycode, Modifiers::LALT | Modifiers::LCTRL),
-        Some(Command::Window(Operation::Manage))
+        Some(Command::Window {
+            op: Operation::Manage,
+            ..
+        })
     ));
 
     assert!(matches!(
         config.find_keybind(keycode, Modifiers::RALT | Modifiers::RCTRL),
-        Some(Command::Window(Operation::Manage))
+        Some(Command::Window {
+            op: Operation::Manage,
+            ..
+        })
     ));
 
     let keycode = find_key('s');
     assert!(matches!(
         config.find_keybind(keycode, Modifiers::CTRL),
-        Some(Command::Window(Operation::Stack(true)))
+        Some(Command::Window {
+            op: Operation::Stack(true),
+            ..
+        })
     ));
 
     assert!(matches!(
         config.find_keybind(keycode, Modifiers::LCTRL),
-        Some(Command::Window(Operation::Stack(true)))
+        Some(Command::Window {
+            op: Operation::Stack(true),
+            ..
+        })
     ));
 
     assert!(matches!(
         config.find_keybind(keycode, Modifiers::RCTRL),
-        Some(Command::Window(Operation::Stack(true)))
+        Some(Command::Window {
+            op: Operation::Stack(true),
+            ..
+        })
     ));
 
     assert!(matches!(
         config.find_keybind(keycode, Modifiers::ALT),
-        Some(Command::Window(Operation::Stack(true)))
+        Some(Command::Window {
+            op: Operation::Stack(true),
+            ..
+        })
     ));
 
     assert!(matches!(
         config.find_keybind(keycode, Modifiers::LALT),
-        Some(Command::Window(Operation::Stack(true)))
+        Some(Command::Window {
+            op: Operation::Stack(true),
+            ..
+        })
     ));
 
     assert!(matches!(
         config.find_keybind(keycode, Modifiers::RALT),
-        Some(Command::Window(Operation::Stack(true)))
+        Some(Command::Window {
+            op: Operation::Stack(true),
+            ..
+        })
     ));
 
     let keycode = find_key('d');
     assert!(matches!(
         config.find_keybind(keycode, Modifiers::ALT),
-        Some(Command::Window(Operation::Resize(ResizeDirection::Shrink)))
+        Some(Command::Window {
+            op: Operation::Resize(ResizeDirection::Shrink),
+            ..
+        })
     ));
 
     assert!(matches!(
         config.find_keybind(keycode, Modifiers::LALT),
-        Some(Command::Window(Operation::Resize(ResizeDirection::Shrink)))
+        Some(Command::Window {
+            op: Operation::Resize(ResizeDirection::Shrink),
+            ..
+        })
     ));
 
     assert!(matches!(
         config.find_keybind(keycode, Modifiers::RALT),
-        Some(Command::Window(Operation::Resize(ResizeDirection::Shrink)))
+        Some(Command::Window {
+            op: Operation::Resize(ResizeDirection::Shrink),
+            ..
+        })
     ));
 
     let props = config.find_window_properties("picture in picture", "com.something.apple");
@@ -1815,7 +1933,10 @@ index = 1
     let keycode = find_key('x');
     assert!(matches!(
         config.find_keybind(keycode, Modifiers::FN),
-        Some(Command::Window(Operation::Snap))
+        Some(Command::Window {
+            op: Operation::Snap,
+            ..
+        })
     ));
 
     let defaults = Config::default();
@@ -1847,34 +1968,109 @@ window_virtualsendnum_3 = "cmd + alt + shift - 3"
     let keycode = find_key('3');
     assert!(matches!(
         config.find_keybind(keycode, Modifiers::CMD | Modifiers::ALT),
-        Some(Command::Window(Operation::VirtualNumber(2)))
+        Some(Command::Window {
+            op: Operation::VirtualNumber(2),
+            ..
+        })
     ));
     assert!(matches!(
         config.find_keybind(keycode, Modifiers::CMD | Modifiers::ALT | Modifiers::SHIFT),
-        Some(Command::Window(Operation::VirtualMoveNumber(
-            2,
-            MoveFocus::Stay
-        )))
+        Some(Command::Window {
+            op: Operation::VirtualMoveNumber(2, MoveFocus::Stay),
+            ..
+        })
     ));
+}
+
+#[test]
+fn test_parse_selector_targets() {
+    use crate::commands::{Matcher, Predicate};
+
+    // No selector tokens => default focused-window selector.
+    let cmd = parse_command(&["window", "manage"]).unwrap();
+    let Command::Window {
+        op: Operation::Manage,
+        target,
+    } = cmd
+    else {
+        panic!("expected window manage command");
+    };
+    assert!(
+        target.is_focused_default(),
+        "omitted selector should target focused"
+    );
+
+    // id selector.
+    let cmd = parse_command(&["window", "manage", "id:12345"]).unwrap();
+    let Command::Window { target, .. } = cmd else {
+        panic!("expected window command")
+    };
+    assert!(matches!(target.0.as_slice(), [Predicate::Id(12345)]));
+
+    // bundle exact + tag, ANDed.
+    let cmd =
+        parse_command(&["window", "manage", "bundle:com.apple.Terminal", "tag:work"]).unwrap();
+    let Command::Window { target, .. } = cmd else {
+        panic!("expected window command")
+    };
+    assert!(matches!(
+        target.0.as_slice(),
+        [Predicate::Bundle(Matcher::Exact(b)), Predicate::Tag(t)]
+            if b == "com.apple.Terminal" && t == "work"
+    ));
+
+    // title regex via ~ prefix.
+    let cmd = parse_command(&["window", "manage", "title:~Slack"]).unwrap();
+    let Command::Window { target, .. } = cmd else {
+        panic!("expected window command")
+    };
+    assert!(matches!(
+        target.0.as_slice(),
+        [Predicate::Title(Matcher::Regex(_))]
+    ));
+
+    // bare focused keyword.
+    let cmd = parse_command(&["window", "manage", "focused"]).unwrap();
+    let Command::Window { target, .. } = cmd else {
+        panic!("expected window command")
+    };
+    assert!(matches!(target.0.as_slice(), [Predicate::Focused]));
+
+    // unknown selector key is rejected.
+    assert!(parse_command(&["window", "manage", "bogus:x"]).is_err());
+    // invalid id is rejected.
+    assert!(parse_command(&["window", "manage", "id:notanumber"]).is_err());
 }
 
 #[test]
 fn test_parse_resize_commands() {
     assert!(matches!(
         parse_command(&["window", "resize"]).unwrap(),
-        Command::Window(Operation::Resize(ResizeDirection::Grow))
+        Command::Window {
+            op: Operation::Resize(ResizeDirection::Grow),
+            ..
+        }
     ));
     assert!(matches!(
         parse_command(&["window", "grow"]).unwrap(),
-        Command::Window(Operation::Resize(ResizeDirection::Grow))
+        Command::Window {
+            op: Operation::Resize(ResizeDirection::Grow),
+            ..
+        }
     ));
     assert!(matches!(
         parse_command(&["window", "resize", "shrink"]).unwrap(),
-        Command::Window(Operation::Resize(ResizeDirection::Shrink))
+        Command::Window {
+            op: Operation::Resize(ResizeDirection::Shrink),
+            ..
+        }
     ));
     assert!(matches!(
         parse_command(&["window", "shrink"]).unwrap(),
-        Command::Window(Operation::Resize(ResizeDirection::Shrink))
+        Command::Window {
+            op: Operation::Resize(ResizeDirection::Shrink),
+            ..
+        }
     ));
 }
 
@@ -1890,24 +2086,39 @@ fn test_parse_restart_command() {
 fn test_parse_absolute_virtual_workspace_commands() {
     assert!(matches!(
         parse_command(&["window", "virtualnum", "3"]).unwrap(),
-        Command::Window(Operation::VirtualNumber(2))
+        Command::Window {
+            op: Operation::VirtualNumber(2),
+            ..
+        }
     ));
     assert!(parse_command(&["workspace", "virtual", "3"]).is_err());
     assert!(matches!(
         parse_command(&["window", "virtualmove", "3"]).unwrap(),
-        Command::Window(Operation::VirtualMoveNumber(2, MoveFocus::Follow))
+        Command::Window {
+            op: Operation::VirtualMoveNumber(2, MoveFocus::Follow),
+            ..
+        }
     ));
     assert!(matches!(
         parse_command(&["window", "virtualsend", "3"]).unwrap(),
-        Command::Window(Operation::VirtualMoveNumber(2, MoveFocus::Stay))
+        Command::Window {
+            op: Operation::VirtualMoveNumber(2, MoveFocus::Stay),
+            ..
+        }
     ));
     assert!(matches!(
         parse_command(&["window", "virtualmovenum", "3"]).unwrap(),
-        Command::Window(Operation::VirtualMoveNumber(2, MoveFocus::Follow))
+        Command::Window {
+            op: Operation::VirtualMoveNumber(2, MoveFocus::Follow),
+            ..
+        }
     ));
     assert!(matches!(
         parse_command(&["window", "virtualsendnum", "3"]).unwrap(),
-        Command::Window(Operation::VirtualMoveNumber(2, MoveFocus::Stay))
+        Command::Window {
+            op: Operation::VirtualMoveNumber(2, MoveFocus::Stay),
+            ..
+        }
     ));
 }
 
@@ -2141,6 +2352,9 @@ window_grow = "alt - minus"
 
     assert!(matches!(
         config.find_keybind(minus_keycode, Modifiers::ALT),
-        Some(Command::Window(Operation::Resize(ResizeDirection::Grow)))
+        Some(Command::Window {
+            op: Operation::Resize(ResizeDirection::Grow),
+            ..
+        })
     ));
 }

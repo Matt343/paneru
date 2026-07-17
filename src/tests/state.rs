@@ -583,7 +583,7 @@ fn test_query_state_includes_floating_windows() {
     let mut harness = TestHarness::new().with_windows(1);
     harness.app.update();
     harness.app.world_mut().write_message(Event::Command {
-        command: Command::Window(Operation::Manage),
+        command: Command::window(Operation::Manage),
     });
     harness.app.update();
 
@@ -603,7 +603,7 @@ fn test_query_state_assigns_float_only_to_active_row() {
     let mut harness = TestHarness::new().with_windows(1);
     harness.app.update();
     harness.app.world_mut().write_message(Event::Command {
-        command: Command::Window(Operation::Manage),
+        command: Command::window(Operation::Manage),
     });
     harness.app.update();
 
@@ -709,13 +709,13 @@ fn test_query_state_tracks_float_after_virtual_workspace_is_reaped() {
     let commands = vec![
         Event::MenuOpened { window_id: 0 },
         Event::Command {
-            command: Command::Window(Operation::VirtualMoveNumber(1, MoveFocus::Follow)),
+            command: Command::window(Operation::VirtualMoveNumber(1, MoveFocus::Follow)),
         },
         Event::Command {
-            command: Command::Window(Operation::Manage),
+            command: Command::window(Operation::Manage),
         },
         Event::Command {
-            command: Command::Window(Operation::VirtualNumber(0)),
+            command: Command::window(Operation::VirtualNumber(0)),
         },
         Event::Command {
             command: Command::PrintState,

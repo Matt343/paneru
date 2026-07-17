@@ -21,28 +21,28 @@ fn test_window_shuffle() {
             command: Command::PrintState,
         },
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::Last)),
+            command: Command::window(Operation::Focus(Direction::Last)),
         }, // 2
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::First)),
+            command: Command::window(Operation::Focus(Direction::First)),
         }, // 3
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::East)),
+            command: Command::window(Operation::Focus(Direction::East)),
         }, // 4
         Event::Command {
-            command: Command::Window(Operation::Stack(true)),
+            command: Command::window(Operation::Stack(true)),
         }, // 5
         Event::Command {
-            command: Command::Window(Operation::Center),
+            command: Command::window(Operation::Center),
         }, // 6
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::East)),
+            command: Command::window(Operation::Focus(Direction::East)),
         }, // 7
         Event::Command {
-            command: Command::Window(Operation::Stack(true)),
+            command: Command::window(Operation::Stack(true)),
         }, // 8
         Event::Command {
-            command: Command::Window(Operation::Center),
+            command: Command::window(Operation::Center),
         }, // 9
         Event::Command {
             command: Command::PrintState,
@@ -113,10 +113,10 @@ fn test_window_balance() {
     let commands = vec![
         Event::MenuOpened { window_id: 0 },
         Event::Command {
-            command: Command::Window(Operation::Resize(ResizeDirection::Grow)),
+            command: Command::window(Operation::Resize(ResizeDirection::Grow)),
         },
         Event::Command {
-            command: Command::Window(Operation::Balance),
+            command: Command::window(Operation::Balance),
         },
     ];
 
@@ -140,13 +140,13 @@ fn test_startup_windows() {
     let commands = vec![
         Event::MenuOpened { window_id: 0 },
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::East)),
+            command: Command::window(Operation::Focus(Direction::East)),
         },
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::East)),
+            command: Command::window(Operation::Focus(Direction::East)),
         },
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::First)),
+            command: Command::window(Operation::Focus(Direction::First)),
         },
         Event::Command {
             command: Command::PrintState,
@@ -168,16 +168,16 @@ fn test_window_resize_grow_and_shrink_cycle() {
     let commands = vec![
         Event::MenuOpened { window_id: 0 },
         Event::Command {
-            command: Command::Window(Operation::Resize(ResizeDirection::Grow)),
+            command: Command::window(Operation::Resize(ResizeDirection::Grow)),
         },
         Event::Command {
-            command: Command::Window(Operation::Resize(ResizeDirection::Grow)),
+            command: Command::window(Operation::Resize(ResizeDirection::Grow)),
         },
         Event::Command {
-            command: Command::Window(Operation::Resize(ResizeDirection::Grow)),
+            command: Command::window(Operation::Resize(ResizeDirection::Grow)),
         },
         Event::Command {
-            command: Command::Window(Operation::Resize(ResizeDirection::Shrink)),
+            command: Command::window(Operation::Resize(ResizeDirection::Shrink)),
         },
     ];
 
@@ -213,14 +213,14 @@ fn test_window_can_resize_to_two_display_widths_and_scroll() {
     let commands = vec![
         Event::MenuOpened { window_id: 0 },
         Event::Command {
-            command: Command::Window(Operation::SetWidth(2.0)),
+            command: Command::window(Operation::SetWidth(2.0)),
         },
         Event::Swipe {
             delta: 0.3,
             fingers: 3,
         },
         Event::Command {
-            command: Command::Window(Operation::Snap),
+            command: Command::window(Operation::Snap),
         },
     ];
 

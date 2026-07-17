@@ -24,7 +24,8 @@ use crate::ecs::{
 };
 use crate::events::Event;
 use crate::manager::{Application, Display, Origin, Size, Window, WindowManager, origin_from};
-use crate::platform::WorkspaceId;
+use crate::platform::{WinID, WorkspaceId};
+use regex::Regex;
 
 /// Represents a cardinal or directional choice for window manipulation.
 #[derive(Clone, Debug)]
@@ -126,11 +127,79 @@ pub enum MouseMove {
     ToNextDisplay,
 }
 
+/// How a selector value is matched against a window attribute string.
+/// A leading `~` on the value selects regex matching; otherwise exact.
+// Stage 2 (verb targeting) consumes these; parsed but not yet acted on in Stage 1.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub enum Matcher {
+    Exact(String),
+    Regex(Regex),
+}
+
+impl Matcher {
+    /// Returns `true` if `value` satisfies this matcher.
+    #[allow(dead_code)] // consumed by Stage 2 verb targeting
+    pub fn matches(&self, value: &str) -> bool {
+        match self {
+            Matcher::Exact(expected) => expected == value,
+            Matcher::Regex(regex) => regex.is_match(value),
+        }
+    }
+}
+
+/// A single window-targeting predicate. Predicates are `AND`-combined within a [`Selector`].
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub enum Predicate {
+    /// The currently focused window.
+    Focused,
+    /// The window under the mouse cursor.
+    Mouse,
+    /// A window with an exact `WinID`.
+    Id(WinID),
+    /// Windows whose owning application bundle id matches.
+    Bundle(Matcher),
+    /// Windows whose owning application name matches.
+    App(Matcher),
+    /// Windows whose title matches.
+    Title(Matcher),
+    /// Windows whose accessibility role matches.
+    Role(Matcher),
+    /// Windows carrying the given user-assigned tag.
+    Tag(String),
+}
+
+/// A window selector: an AND of [`Predicate`]s that resolves to a set of windows.
+/// An empty selector (or one made only of [`Predicate::Focused`]) targets the
+/// currently focused window — the default for keybindings and legacy commands.
+#[derive(Clone, Debug, Default)]
+pub struct Selector(pub Vec<Predicate>);
+
+impl Selector {
+    /// The default selector: the currently focused window.
+    pub fn focused() -> Self {
+        Selector(Vec::new())
+    }
+
+    /// True when this selector resolves to the focused window (empty or all-`Focused`).
+    #[allow(dead_code)] // consumed by Stage 2 verb targeting
+    pub fn is_focused_default(&self) -> bool {
+        self.0.iter().all(|p| matches!(p, Predicate::Focused))
+    }
+}
+
 /// Represents a command that can be issued to the window manager.
 #[derive(Clone, Debug)]
 pub enum Command {
-    /// A command targeting a window with a specific `Operation`.
-    Window(Operation),
+    /// A command targeting a window with a specific `Operation`, applied to the
+    /// windows resolved by `target` (defaults to the focused window).
+    // `target` is parsed in Stage 1 but only consumed by verb targeting in Stage 2.
+    Window {
+        op: Operation,
+        #[allow(dead_code)]
+        target: Selector,
+    },
     /// A command targeting the mouse with a specific `MouseOperation`.
     Mouse(MouseMove),
     /// A command to quit the window manager application.
@@ -138,6 +207,17 @@ pub enum Command {
     /// A command to restart the window manager service.
     Restart,
     PrintState,
+}
+
+impl Command {
+    /// Builds a window command targeting the focused window (the default target).
+    /// Used by internal self-dispatch and any caller that doesn't specify a selector.
+    pub fn window(op: Operation) -> Self {
+        Command::Window {
+            op,
+            target: Selector::focused(),
+        }
+    }
 }
 
 /// Reparents all virtual strips of the active native workspace to the next display
@@ -227,7 +307,7 @@ pub fn filter_window_operations<'a, F: Fn(&Operation) -> bool>(
 ) -> impl Iterator<Item = &'a Operation> {
     messages.read().filter_map(move |event| {
         if let Event::Command {
-            command: Command::Window(op),
+            command: Command::Window { op, .. },
         } = event
             && filter(op)
         {
@@ -768,7 +848,7 @@ fn command_swap_focus(
         debug!("swapping window to another display: {change_display}");
         if change_display {
             commands.trigger(SendMessageTrigger(Event::Command {
-                command: Command::Window(Operation::ToNextDisplay(MoveFocus::Follow)),
+                command: Command::window(Operation::ToNextDisplay(MoveFocus::Follow)),
             }));
         }
     }

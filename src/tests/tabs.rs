@@ -99,7 +99,7 @@ fn test_native_tab_virtual_move_moves_all_tabs() {
             command: Command::PrintState,
         },
         Event::Command {
-            command: Command::Window(Operation::VirtualMoveNumber(1, MoveFocus::Follow)),
+            command: Command::window(Operation::VirtualMoveNumber(1, MoveFocus::Follow)),
         },
         Event::Command {
             command: Command::PrintState,

@@ -107,7 +107,11 @@ impl StateBroadcastIntent {
             match event {
                 Event::SpaceChanged
                 | Event::Command {
-                    command: Command::Window(Operation::Virtual(_) | Operation::VirtualNumber(_)),
+                    command:
+                        Command::Window {
+                            op: Operation::Virtual(_) | Operation::VirtualNumber(_),
+                            ..
+                        },
                 } => intent.virtual_workspace_changed = true,
                 Event::WindowCreated { .. }
                 | Event::WindowDestroyed { .. }
@@ -115,11 +119,12 @@ impl StateBroadcastIntent {
                 | Event::WindowDeminimized { .. }
                 | Event::Command {
                     command:
-                        Command::Window(
-                            Operation::VirtualMove(_, _)
+                        Command::Window {
+                            op: Operation::VirtualMove(_, _)
                             | Operation::VirtualMoveNumber(_, _)
                             | Operation::Swap(_),
-                        ),
+                            ..
+                        },
                 } => intent.windows_changed = true,
                 Event::WindowFocused { .. } => intent.window_focused = true,
                 Event::WindowTitleChanged { window_id } => {

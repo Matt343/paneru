@@ -39,17 +39,17 @@ define_class!(
                 return;
             };
             let ratio = f64::from(percentage) / 100.0;
-            self.send_command(Command::Window(Operation::SetWidth(ratio)));
+            self.send_command(Command::window(Operation::SetWidth(ratio)));
         }
 
         #[unsafe(method(centerWindow:))]
         fn center_window(&self, _: &NSMenuItem) {
-            self.send_command(Command::Window(Operation::Center));
+            self.send_command(Command::window(Operation::Center));
         }
 
         #[unsafe(method(toggleManaged:))]
         fn toggle_managed(&self, _: &NSMenuItem) {
-            self.send_command(Command::Window(Operation::Manage));
+            self.send_command(Command::window(Operation::Manage));
         }
 
         #[unsafe(method(openAccessibilitySettings:))]

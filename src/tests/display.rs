@@ -222,7 +222,7 @@ fn test_next_display_inserts_into_target_strip() {
             command: Command::PrintState,
         },
         Event::Command {
-            command: Command::Window(Operation::ToNextDisplay(MoveFocus::Follow)),
+            command: Command::window(Operation::ToNextDisplay(MoveFocus::Follow)),
         },
         Event::Command {
             command: Command::PrintState,
@@ -272,7 +272,7 @@ fn test_send_next_display_stays_on_source() {
             command: Command::PrintState,
         },
         Event::Command {
-            command: Command::Window(Operation::ToNextDisplay(MoveFocus::Stay)),
+            command: Command::window(Operation::ToNextDisplay(MoveFocus::Stay)),
         },
         Event::Command {
             command: Command::PrintState,

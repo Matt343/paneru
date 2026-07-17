@@ -167,10 +167,10 @@ fn test_dont_focus() {
     let commands = vec![
         Event::MenuOpened { window_id: 0 }, // 0
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::Last)),
+            command: Command::window(Operation::Focus(Direction::Last)),
         }, // 1
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::First)),
+            command: Command::window(Operation::Focus(Direction::First)),
         }, // 2
         Event::Command {
             command: Command::PrintState,
@@ -220,7 +220,7 @@ fn test_focus_window_by_number() {
                 command: command.clone(),
             },
             Event::Command {
-                command: Command::Window(Operation::Manage),
+                command: Command::window(Operation::Manage),
             },
             Event::Command { command },
         ]);
@@ -233,7 +233,7 @@ fn test_offscreen_windows_preserve_height() {
     let commands = vec![
         Event::MenuOpened { window_id: 0 },
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::First)),
+            command: Command::window(Operation::Focus(Direction::First)),
         },
     ];
 
@@ -257,13 +257,13 @@ fn test_sliver_smaller_than_edge_padding() {
     let commands = vec![
         Event::MenuOpened { window_id: 0 },
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::Last)),
+            command: Command::window(Operation::Focus(Direction::Last)),
         },
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::First)),
+            command: Command::window(Operation::Focus(Direction::First)),
         },
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::Last)),
+            command: Command::window(Operation::Focus(Direction::Last)),
         },
     ];
 
@@ -311,10 +311,10 @@ fn test_scrolling() {
     let commands = vec![
         Event::MenuOpened { window_id: 0 },
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::Last)),
+            command: Command::window(Operation::Focus(Direction::Last)),
         },
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::First)),
+            command: Command::window(Operation::Focus(Direction::First)),
         },
         Event::Command {
             command: Command::PrintState,
@@ -396,7 +396,7 @@ fn test_window_hidden_ratio() {
             fingers: 3,
         },
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::First)),
+            command: Command::window(Operation::Focus(Direction::First)),
         },
     ];
 
@@ -438,10 +438,10 @@ fn test_window_swap_brings_focused_into_view() {
             command: Command::PrintState,
         },
         Event::Command {
-            command: Command::Window(Operation::Center),
+            command: Command::window(Operation::Center),
         },
         Event::Command {
-            command: Command::Window(Operation::Swap(Direction::Last)),
+            command: Command::window(Operation::Swap(Direction::Last)),
         },
         Event::Command {
             command: Command::PrintState,
@@ -489,10 +489,10 @@ fn test_window_swap_keeps_strip_when_in_view() {
     let commands = vec![
         Event::MenuOpened { window_id: 0 },
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::Last)),
+            command: Command::window(Operation::Focus(Direction::Last)),
         },
         Event::Command {
-            command: Command::Window(Operation::Swap(Direction::West)),
+            command: Command::window(Operation::Swap(Direction::West)),
         },
     ];
 
@@ -523,7 +523,7 @@ fn test_rapid_focus_not_swallowed() {
     harness.run(vec![
         Event::MenuOpened { window_id: 0 },
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::Last)),
+            command: Command::window(Operation::Focus(Direction::Last)),
         },
         Event::Command {
             command: Command::PrintState,
@@ -533,7 +533,7 @@ fn test_rapid_focus_not_swallowed() {
     assert_focused!(harness.world(), 4);
 
     let focus_west = Event::Command {
-        command: Command::Window(Operation::Focus(Direction::West)),
+        command: Command::window(Operation::Focus(Direction::West)),
     };
     for _ in 0..3 {
         harness
@@ -551,7 +551,7 @@ fn test_stale_focus_event_ignored() {
     let commands = vec![
         Event::MenuOpened { window_id: 0 },
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::East)),
+            command: Command::window(Operation::Focus(Direction::East)),
         },
         Event::WindowFocused { window_id: 4 },
         Event::Command {
@@ -620,7 +620,7 @@ fn test_external_focus_reactivates_hidden_virtual_strip_when_marker_is_stale() {
             command: Command::PrintState,
         },
         Event::Command {
-            command: Command::Window(Operation::VirtualNumber(1)),
+            command: Command::window(Operation::VirtualNumber(1)),
         },
         Event::WindowFocused { window_id: 0 },
         Event::Command {
@@ -719,7 +719,7 @@ fn test_focus_recovers_when_focused_window_is_outside_strip() {
     let commands = vec![
         Event::MenuOpened { window_id: 0 },
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::East)),
+            command: Command::window(Operation::Focus(Direction::East)),
         },
     ];
 
@@ -754,7 +754,7 @@ fn test_focus_west_from_outside_strip_enters_at_last_column() {
     let commands = vec![
         Event::MenuOpened { window_id: 0 },
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::West)),
+            command: Command::window(Operation::Focus(Direction::West)),
         },
     ];
 
@@ -785,7 +785,7 @@ fn test_external_focus_restores_app_hidden_window_to_original_virtual_strip() {
             pid: TEST_PROCESS_ID,
         },
         Event::Command {
-            command: Command::Window(Operation::VirtualNumber(1)),
+            command: Command::window(Operation::VirtualNumber(1)),
         },
         Event::ApplicationVisible {
             pid: TEST_PROCESS_ID,
@@ -831,7 +831,7 @@ fn test_external_focus_restores_hidden_window_without_visible_event() {
             pid: TEST_PROCESS_ID,
         },
         Event::Command {
-            command: Command::Window(Operation::VirtualNumber(1)),
+            command: Command::window(Operation::VirtualNumber(1)),
         },
         Event::WindowFocused { window_id: 0 },
         Event::Command {
@@ -876,7 +876,7 @@ fn mouse_in_bottom_right_corner_does_not_change_focus() {
     let commands = vec![
         Event::MenuOpened { window_id: 0 },
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::West)),
+            command: Command::window(Operation::Focus(Direction::West)),
         },
         Event::MouseMoved {
             point: CGPoint {
@@ -912,7 +912,7 @@ fn mouse_outside_corner_still_changes_focus() {
     let commands = vec![
         Event::MenuOpened { window_id: 0 },
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::West)),
+            command: Command::window(Operation::Focus(Direction::West)),
         },
         Event::MouseMoved {
             point: CGPoint { x: 500.0, y: 400.0 },
@@ -945,10 +945,10 @@ fn toggle_floating_layer_flips_state() {
             command: Command::PrintState,
         },
         Event::Command {
-            command: Command::Window(Operation::ToggleFloatingLayer),
+            command: Command::window(Operation::ToggleFloatingLayer),
         },
         Event::Command {
-            command: Command::Window(Operation::ToggleFloatingLayer),
+            command: Command::window(Operation::ToggleFloatingLayer),
         },
     ];
 
@@ -974,13 +974,13 @@ fn test_unfloat_after_virtual_switch_uses_active_workspace() {
             command: Command::PrintState,
         },
         Event::Command {
-            command: Command::Window(Operation::Manage),
+            command: Command::window(Operation::Manage),
         },
         Event::Command {
-            command: Command::Window(Operation::VirtualNumber(1)),
+            command: Command::window(Operation::VirtualNumber(1)),
         },
         Event::Command {
-            command: Command::Window(Operation::Manage),
+            command: Command::window(Operation::Manage),
         },
     ];
 
@@ -1014,13 +1014,13 @@ fn focus_unmanaged_ignores_floats_from_other_workspaces() {
     let commands = vec![
         Event::MenuOpened { window_id: 0 },
         Event::Command {
-            command: Command::Window(Operation::FocusUnmanaged),
+            command: Command::window(Operation::FocusUnmanaged),
         },
         Event::Command {
             command: Command::PrintState,
         },
         Event::Command {
-            command: Command::Window(Operation::Focus(Direction::East)),
+            command: Command::window(Operation::Focus(Direction::East)),
         },
     ];
 
@@ -1065,16 +1065,16 @@ fn test_mid_strip_insertion_preserves_window_x() {
         Event::MenuOpened { window_id: 0 },
         // Build VW1 with four windows (scrollable), leaving four on VW0.
         Event::Command {
-            command: Command::Window(Operation::VirtualMoveNumber(1, MoveFocus::Stay)),
+            command: Command::window(Operation::VirtualMoveNumber(1, MoveFocus::Stay)),
         },
         Event::Command {
-            command: Command::Window(Operation::VirtualMoveNumber(1, MoveFocus::Stay)),
+            command: Command::window(Operation::VirtualMoveNumber(1, MoveFocus::Stay)),
         },
         Event::Command {
-            command: Command::Window(Operation::VirtualMoveNumber(1, MoveFocus::Stay)),
+            command: Command::window(Operation::VirtualMoveNumber(1, MoveFocus::Stay)),
         },
         Event::Command {
-            command: Command::Window(Operation::VirtualMoveNumber(1, MoveFocus::Stay)),
+            command: Command::window(Operation::VirtualMoveNumber(1, MoveFocus::Stay)),
         },
         // Scroll VW0 slightly to randomize the positions.
         Event::Swipe {
@@ -1085,7 +1085,7 @@ fn test_mid_strip_insertion_preserves_window_x() {
         Event::MenuOpened { window_id: 0 },
         // Change to VW1 and scroll it slightly as well.
         Event::Command {
-            command: Command::Window(Operation::VirtualNumber(1)),
+            command: Command::window(Operation::VirtualNumber(1)),
         },
         Event::Swipe {
             delta: 0.2,
@@ -1094,10 +1094,10 @@ fn test_mid_strip_insertion_preserves_window_x() {
         Event::MenuOpened { window_id: 0 },
         // Change back to VW0 and send one window over to VW1.
         Event::Command {
-            command: Command::Window(Operation::VirtualNumber(0)),
+            command: Command::window(Operation::VirtualNumber(0)),
         },
         Event::Command {
-            command: Command::Window(Operation::VirtualMoveNumber(1, MoveFocus::Follow)),
+            command: Command::window(Operation::VirtualMoveNumber(1, MoveFocus::Follow)),
         },
         Event::Command {
             command: Command::PrintState,
@@ -1148,7 +1148,7 @@ fn test_move_appends_to_end_by_default() {
     // Seed VW1 with one window, keeping us on VW0.
     pump(
         &mut h,
-        Command::Window(Operation::VirtualMoveNumber(1, MoveFocus::Stay)),
+        Command::window(Operation::VirtualMoveNumber(1, MoveFocus::Stay)),
     );
 
     // Whatever window is focused now is the one the follow-move will carry.
@@ -1156,7 +1156,7 @@ fn test_move_appends_to_end_by_default() {
 
     pump(
         &mut h,
-        Command::Window(Operation::VirtualMoveNumber(1, MoveFocus::Follow)),
+        Command::window(Operation::VirtualMoveNumber(1, MoveFocus::Follow)),
     );
 
     // Default behaviour: the moved window is appended, i.e. it is the last
@@ -1211,7 +1211,7 @@ fn test_follow_move_brings_appended_window_on_screen() {
     for _ in 0..3 {
         pump(
             &mut h,
-            Command::Window(Operation::VirtualMoveNumber(1, MoveFocus::Stay)),
+            Command::window(Operation::VirtualMoveNumber(1, MoveFocus::Stay)),
         );
     }
 
@@ -1219,7 +1219,7 @@ fn test_follow_move_brings_appended_window_on_screen() {
 
     pump(
         &mut h,
-        Command::Window(Operation::VirtualMoveNumber(1, MoveFocus::Follow)),
+        Command::window(Operation::VirtualMoveNumber(1, MoveFocus::Follow)),
     );
 
     // The moved window keeps focus and must be brought fully on-screen (right
@@ -1277,10 +1277,10 @@ fn test_mid_strip_move_does_not_animate() {
     for _ in 0..4 {
         pump(
             &mut h,
-            Command::Window(Operation::VirtualMoveNumber(1, MoveFocus::Stay)),
+            Command::window(Operation::VirtualMoveNumber(1, MoveFocus::Stay)),
         );
     }
-    pump(&mut h, Command::Window(Operation::VirtualNumber(1)));
+    pump(&mut h, Command::window(Operation::VirtualNumber(1)));
     h.app.world_mut().write_message::<Event>(Event::Swipe {
         delta: 0.3,
         fingers: 3,
@@ -1291,7 +1291,7 @@ fn test_mid_strip_move_does_not_animate() {
             h.app.world_mut().write_message::<Event>(e);
         }
     }
-    pump(&mut h, Command::Window(Operation::VirtualNumber(0)));
+    pump(&mut h, Command::window(Operation::VirtualNumber(0)));
     h.app.world_mut().write_message::<Event>(Event::Swipe {
         delta: 0.3,
         fingers: 3,
@@ -1305,7 +1305,7 @@ fn test_mid_strip_move_does_not_animate() {
 
     // Follow-move into the existing VW1, checking every update for animation.
     h.app.world_mut().write_message::<Event>(Event::Command {
-        command: Command::Window(Operation::VirtualMoveNumber(1, MoveFocus::Follow)),
+        command: Command::window(Operation::VirtualMoveNumber(1, MoveFocus::Follow)),
     });
     for step in 0..10 {
         h.app.update();
@@ -1388,13 +1388,13 @@ fn test_virtual_workspace_switch_no_horizontal_slide_no_animations() {
     );
 
     // Switch to VW1 (spawned on the fly, empty).
-    pump(&mut h, Command::Window(Operation::VirtualNumber(1)));
+    pump(&mut h, Command::window(Operation::VirtualNumber(1)));
 
     // Switch back to VW0. This is where the bug triggers: the strip should
     // snap to `strip_x_after_scroll` with no RepositionMarker causing further
     // horizontal motion.
     h.app.world_mut().write_message::<Event>(Event::Command {
-        command: Command::Window(Operation::VirtualNumber(0)),
+        command: Command::window(Operation::VirtualNumber(0)),
     });
 
     // After the VW switch back to VW0, pump frames and assert the active strip's
@@ -1472,7 +1472,7 @@ fn test_virtual_workspace_switch_stops_in_flight_strip_animation() {
     }
 
     // Switch to VW1 while the strip may still have a RepositionMarker.
-    pump(&mut h, Command::Window(Operation::VirtualNumber(1)));
+    pump(&mut h, Command::window(Operation::VirtualNumber(1)));
 
     // VW0's strip must have no RepositionMarker (animation stopped on hide).
     {
@@ -1495,7 +1495,7 @@ fn test_virtual_workspace_switch_stops_in_flight_strip_animation() {
         // The saved position is snapped to what it was at switch time; just
         // record where VW0's strip ends up after restoring.
         h.app.world_mut().write_message::<Event>(Event::Command {
-            command: Command::Window(Operation::VirtualNumber(0)),
+            command: Command::window(Operation::VirtualNumber(0)),
         });
         for _ in 0..10 {
             h.app.update();
@@ -1593,7 +1593,7 @@ fn test_virtual_workspace_switch_focus_echo_does_not_recenter_strip() {
     settle(&mut h);
     pump(
         &mut h,
-        Command::Window(Operation::VirtualMoveNumber(1, MoveFocus::Stay)),
+        Command::window(Operation::VirtualMoveNumber(1, MoveFocus::Stay)),
     );
 
     // Focus window 0 and let auto-center settle the strip on it.
@@ -1619,12 +1619,12 @@ fn test_virtual_workspace_switch_focus_echo_does_not_recenter_strip() {
     );
 
     // Switch to VW1; deliver the OS focus acknowledgment for its window.
-    pump(&mut h, Command::Window(Operation::VirtualNumber(1)));
+    pump(&mut h, Command::window(Operation::VirtualNumber(1)));
     h.mock_state.focus_window(5);
     settle(&mut h);
 
     // Switch back to VW0: the strip must restore to its saved scroll position.
-    pump(&mut h, Command::Window(Operation::VirtualNumber(0)));
+    pump(&mut h, Command::window(Operation::VirtualNumber(0)));
     assert_eq!(
         strip_x(&mut h),
         saved_x,
@@ -1785,8 +1785,8 @@ fn test_virtual_workspace_switch_preserves_scroll_with_animations() {
     );
 
     // Switch to an empty VW and back.
-    pump(&mut h, Command::Window(Operation::VirtualNumber(1)));
-    pump(&mut h, Command::Window(Operation::VirtualNumber(0)));
+    pump(&mut h, Command::window(Operation::VirtualNumber(1)));
+    pump(&mut h, Command::window(Operation::VirtualNumber(0)));
 
     let strip_x_restored = {
         let world = h.app.world_mut();
@@ -1842,9 +1842,9 @@ fn test_virtual_workspace_switch_hides_old_strip_with_animations() {
     // Leave a window on VW0 (Stay) and spawn VW1 with one window, then switch.
     pump(
         &mut h,
-        Command::Window(Operation::VirtualMoveNumber(1, MoveFocus::Stay)),
+        Command::window(Operation::VirtualMoveNumber(1, MoveFocus::Stay)),
     );
-    pump(&mut h, Command::Window(Operation::VirtualNumber(1)));
+    pump(&mut h, Command::window(Operation::VirtualNumber(1)));
 
     // The inactive VW0 strip must have moved off-screen (its origin parked at
     // bounds.max - 10 = 1014), taking its windows with it.
@@ -1905,7 +1905,7 @@ fn test_stack_unstack_brings_focused_window_into_view() {
         // Noop to let the scroll settle.
         Event::MenuOpened { window_id: 0 },
         Event::Command {
-            command: Command::Window(Operation::Stack(true)),
+            command: Command::window(Operation::Stack(true)),
         },
         // Now swipe the stacked windows off screen again.
         Event::Swipe {
@@ -1915,7 +1915,7 @@ fn test_stack_unstack_brings_focused_window_into_view() {
         // Noop to let the scroll settle.
         Event::MenuOpened { window_id: 0 },
         Event::Command {
-            command: Command::Window(Operation::Stack(false)),
+            command: Command::window(Operation::Stack(false)),
         },
         Event::Command {
             command: Command::PrintState,

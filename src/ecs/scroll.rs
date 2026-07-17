@@ -429,6 +429,6 @@ fn switch_virtual_workspace(delta: f64, config: &Config, commands: &mut Commands
         SwipeGestureDirection::Reversed => physical_finger_direction,
     };
     commands.trigger(SendMessageTrigger(Event::Command {
-        command: Command::Window(Operation::Virtual(direction)),
+        command: Command::window(Operation::Virtual(direction)),
     }));
 }
