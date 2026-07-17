@@ -185,6 +185,12 @@ pub fn register_triggers(app: &mut bevy::app::App) {
         .add_observer(restore::restore_window_state);
 }
 
+/// User-assigned set-membership tags on a window, targetable via `tag:<name>`
+/// selectors (e.g. `paneru send-cmd window focus tag:work`). A window may carry
+/// any number of tags; tag names are opaque strings.
+#[derive(Component, Clone, Debug, Default)]
+pub struct Tags(pub std::collections::HashSet<String>);
+
 /// Marker component for the currently focused window.
 #[derive(Component)]
 pub struct FocusedMarker;

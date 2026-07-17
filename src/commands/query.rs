@@ -120,9 +120,10 @@ impl StateBroadcastIntent {
                 | Event::Command {
                     command:
                         Command::Window {
-                            op: Operation::VirtualMove(_, _)
-                            | Operation::VirtualMoveNumber(_, _)
-                            | Operation::Swap(_),
+                            op:
+                                Operation::VirtualMove(_, _)
+                                | Operation::VirtualMoveNumber(_, _)
+                                | Operation::Swap(_),
                             ..
                         },
                 } => intent.windows_changed = true,

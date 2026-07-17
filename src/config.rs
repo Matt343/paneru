@@ -22,7 +22,7 @@ use self::swipe::SwipeGestureDirection;
 use crate::{
     commands::{
         Command, Direction, Matcher, MouseMove, MoveFocus, Operation, Predicate, ResizeDirection,
-        Selector,
+        Selector, TagAction,
     },
     manager::ProcessApi,
     platform::{Modifiers, OSStatus, WinID, macos_major_version},
@@ -250,15 +250,28 @@ fn parse_operation(argv: &[&str]) -> Result<Operation> {
     let out = match cmd {
         // The bindings key splits on `_`, so `window_focus_unmanaged` arrives
         // here as ["focus", "unmanaged"] and the suffix tells us the variant.
-        "focus" => match *argv.get(1).ok_or(err.clone())? {
-            "unmanaged" => Operation::FocusUnmanaged,
-            "managed" => Operation::FocusManaged,
-            dir => Operation::Focus(parse_focus_direction(dir)?),
+        // Bare `focus` (no direction) selects the target-selector focus variant,
+        // reached via CLI like `window focus id:123` where the selector is split
+        // off before this point, leaving just ["focus"].
+        "focus" => match argv.get(1) {
+            None => Operation::FocusTarget,
+            Some(&"unmanaged") => Operation::FocusUnmanaged,
+            Some(&"managed") => Operation::FocusManaged,
+            Some(dir) => Operation::Focus(parse_focus_direction(dir)?),
         },
         "raise" => match *argv.get(1).ok_or(err.clone())? {
             "floating" => Operation::RaiseFloating,
             _ => return Err(err),
         },
+        "tag" => Operation::Tag(TagAction::Add, argv.get(1).ok_or(err.clone())?.to_string()),
+        "untag" => Operation::Tag(
+            TagAction::Remove,
+            argv.get(1).ok_or(err.clone())?.to_string(),
+        ),
+        "tagtoggle" => Operation::Tag(
+            TagAction::Toggle,
+            argv.get(1).ok_or(err.clone())?.to_string(),
+        ),
         "togglefloatlayer" => Operation::ToggleFloatingLayer,
         "workspacetonextdisplay" => Operation::WorkspaceToNextDisplay,
         "swap" => Operation::Swap(parse_direction(argv.get(1).ok_or(err)?)?),
@@ -1979,6 +1992,65 @@ window_virtualsendnum_3 = "cmd + alt + shift - 3"
             op: Operation::VirtualMoveNumber(2, MoveFocus::Stay),
             ..
         })
+    ));
+}
+
+#[test]
+fn test_parse_tag_and_focus_target_verbs() {
+    use crate::commands::{Predicate, TagAction};
+
+    // tag verbs carry the tag name as an operation arg; selector is separate.
+    let cmd = parse_command(&["window", "tag", "work", "bundle:com.apple.Terminal"]).unwrap();
+    let Command::Window {
+        op: Operation::Tag(TagAction::Add, name),
+        target,
+    } = cmd
+    else {
+        panic!("expected tag add");
+    };
+    assert_eq!(name, "work");
+    assert!(matches!(target.0.as_slice(), [Predicate::Bundle(_)]));
+
+    assert!(matches!(
+        parse_command(&["window", "untag", "work"]).unwrap(),
+        Command::Window {
+            op: Operation::Tag(TagAction::Remove, _),
+            ..
+        }
+    ));
+    assert!(matches!(
+        parse_command(&["window", "tagtoggle", "pinned"]).unwrap(),
+        Command::Window {
+            op: Operation::Tag(TagAction::Toggle, _),
+            ..
+        }
+    ));
+    // tag verb requires a name.
+    assert!(parse_command(&["window", "tag"]).is_err());
+
+    // bare `focus` + selector => FocusTarget; directional focus still works.
+    let cmd = parse_command(&["window", "focus", "id:99"]).unwrap();
+    let Command::Window {
+        op: Operation::FocusTarget,
+        target,
+    } = cmd
+    else {
+        panic!("expected focus target");
+    };
+    assert!(matches!(target.0.as_slice(), [Predicate::Id(99)]));
+    assert!(matches!(
+        parse_command(&["window", "focus", "east"]).unwrap(),
+        Command::Window {
+            op: Operation::Focus(Direction::East),
+            ..
+        }
+    ));
+    assert!(matches!(
+        parse_command(&["window", "focus", "unmanaged"]).unwrap(),
+        Command::Window {
+            op: Operation::FocusUnmanaged,
+            ..
+        }
     ));
 }
 

@@ -8,7 +8,7 @@ use bevy::ecs::query::{Has, With, Without};
 use bevy::ecs::system::{Commands, Query, Res, Single};
 use bevy::math::IRect;
 use tracing::{Level, instrument};
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 mod query;
 
@@ -20,7 +20,7 @@ use crate::ecs::params::{ActiveDisplay, ActiveDisplayMut, Windows};
 use crate::ecs::{
     ActiveDisplayMarker, ActiveWorkspaceMarker, Bounds, DockPosition, FocusedMarker,
     FullWidthMarker, NativeFullscreenMarker, RefreshWindowSizes, SelectedVirtualMarker,
-    SendMessageTrigger, SpawnCommandsExt, Timeout, Unmanaged,
+    SendMessageTrigger, SpawnCommandsExt, Tags, Timeout, Unmanaged,
 };
 use crate::events::Event;
 use crate::manager::{Application, Display, Origin, Size, Window, WindowManager, origin_from};
@@ -118,6 +118,13 @@ pub enum Operation {
     /// display in the sorted cycle. Useful for reassigning workspaces after
     /// a monitor is reconnected or its display ID changes.
     WorkspaceToNextDisplay,
+    /// Focuses a single window resolved by the command's target selector.
+    /// Produced by `window focus <selector>` (bare `focus` with no direction).
+    /// Single-target: a selector matching multiple windows is rejected.
+    FocusTarget,
+    /// Adds, removes, or toggles a tag on every window matched by the target
+    /// selector. Group-capable. Produced by `window tag|untag|tagtoggle <name>`.
+    Tag(TagAction, String),
 }
 
 /// Defines operations that can be performed on the mouse.
@@ -129,8 +136,6 @@ pub enum MouseMove {
 
 /// How a selector value is matched against a window attribute string.
 /// A leading `~` on the value selects regex matching; otherwise exact.
-// Stage 2 (verb targeting) consumes these; parsed but not yet acted on in Stage 1.
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub enum Matcher {
     Exact(String),
@@ -139,7 +144,6 @@ pub enum Matcher {
 
 impl Matcher {
     /// Returns `true` if `value` satisfies this matcher.
-    #[allow(dead_code)] // consumed by Stage 2 verb targeting
     pub fn matches(&self, value: &str) -> bool {
         match self {
             Matcher::Exact(expected) => expected == value,
@@ -149,7 +153,6 @@ impl Matcher {
 }
 
 /// A single window-targeting predicate. Predicates are `AND`-combined within a [`Selector`].
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub enum Predicate {
     /// The currently focused window.
@@ -183,10 +186,17 @@ impl Selector {
     }
 
     /// True when this selector resolves to the focused window (empty or all-`Focused`).
-    #[allow(dead_code)] // consumed by Stage 2 verb targeting
     pub fn is_focused_default(&self) -> bool {
         self.0.iter().all(|p| matches!(p, Predicate::Focused))
     }
+}
+
+/// How a `tag` verb mutates a window's tag set.
+#[derive(Clone, Copy, Debug)]
+pub enum TagAction {
+    Add,
+    Remove,
+    Toggle,
 }
 
 /// Represents a command that can be issued to the window manager.
@@ -194,10 +204,8 @@ impl Selector {
 pub enum Command {
     /// A command targeting a window with a specific `Operation`, applied to the
     /// windows resolved by `target` (defaults to the focused window).
-    // `target` is parsed in Stage 1 but only consumed by verb targeting in Stage 2.
     Window {
         op: Operation,
-        #[allow(dead_code)]
         target: Selector,
     },
     /// A command targeting the mouse with a specific `MouseOperation`.
@@ -299,6 +307,75 @@ pub fn register_commands(app: &mut bevy::app::App) {
             workspace_to_next_display,
         ),
     );
+    // Separate call: the tuple above is at Bevy's system-tuple arity limit.
+    app.add_systems(PreUpdate, (command_focus_target, command_tag_windows));
+}
+
+/// Focuses the single window resolved by the command's target selector.
+/// Single-target: refuses (with a warning) when the selector matches a group.
+#[allow(clippy::needless_pass_by_value)]
+fn command_focus_target(
+    mut messages: MessageReader<Event>,
+    windows: Windows,
+    apps: Query<&Application>,
+    tags: Query<&Tags>,
+    mut commands: Commands,
+) {
+    let Some((_, target)) =
+        filter_window_commands(&mut messages, |op| matches!(op, Operation::FocusTarget)).next()
+    else {
+        return;
+    };
+    let selector = target.clone();
+
+    match resolve_targets(&selector, &windows, &apps, &tags).as_slice() {
+        [] => debug!("focus target: no window matched selector"),
+        [entity] => commands.focus_entity(*entity, true),
+        many => warn!(
+            "focus target matched {} windows; refusing to focus a group",
+            many.len()
+        ),
+    }
+}
+
+/// Adds, removes, or toggles a tag on every window matched by the target selector.
+/// Group-capable: applies to the full resolved set.
+#[allow(clippy::needless_pass_by_value)]
+fn command_tag_windows(
+    mut messages: MessageReader<Event>,
+    windows: Windows,
+    apps: Query<&Application>,
+    tags: Query<&Tags>,
+    mut commands: Commands,
+) {
+    let Some((Operation::Tag(action, name), target)) =
+        filter_window_commands(&mut messages, |op| matches!(op, Operation::Tag(_, _))).next()
+    else {
+        return;
+    };
+    let action = *action;
+    let name = name.clone();
+    let selector = target.clone();
+
+    for entity in resolve_targets(&selector, &windows, &apps, &tags) {
+        let mut set = tags.get(entity).map(|t| t.0.clone()).unwrap_or_default();
+        match action {
+            TagAction::Add => {
+                set.insert(name.clone());
+            }
+            TagAction::Remove => {
+                set.remove(&name);
+            }
+            TagAction::Toggle => {
+                if !set.remove(&name) {
+                    set.insert(name.clone());
+                }
+            }
+        }
+        if let Ok(mut entity_commands) = commands.get_entity(entity) {
+            entity_commands.try_insert(Tags(set));
+        }
+    }
 }
 
 pub fn filter_window_operations<'a, F: Fn(&Operation) -> bool>(
@@ -316,6 +393,92 @@ pub fn filter_window_operations<'a, F: Fn(&Operation) -> bool>(
             None
         }
     })
+}
+
+/// Like [`filter_window_operations`] but also yields the command's target
+/// [`Selector`], for systems that resolve an explicit target set rather than
+/// acting on the focused window.
+pub fn filter_window_commands<'a, F: Fn(&Operation) -> bool>(
+    messages: &'a mut MessageReader<Event>,
+    filter: F,
+) -> impl Iterator<Item = (&'a Operation, &'a Selector)> {
+    messages.read().filter_map(move |event| {
+        if let Event::Command {
+            command: Command::Window { op, target },
+        } = event
+            && filter(op)
+        {
+            Some((op, target))
+        } else {
+            None
+        }
+    })
+}
+
+/// Resolves a [`Selector`] to the window entities it targets.
+///
+/// An empty / focused-default selector resolves to the focused window (or none
+/// if nothing is focused). Otherwise every window satisfying *all* predicates
+/// (logical AND) is returned.
+pub fn resolve_targets(
+    selector: &Selector,
+    windows: &Windows,
+    apps: &Query<&Application>,
+    tags: &Query<&Tags>,
+) -> Vec<Entity> {
+    if selector.is_focused_default() {
+        return windows
+            .focused()
+            .map(|(_, entity)| entity)
+            .into_iter()
+            .collect();
+    }
+    windows
+        .iter()
+        .filter(|(window, entity)| {
+            selector
+                .0
+                .iter()
+                .all(|predicate| predicate_matches(predicate, window, *entity, windows, apps, tags))
+        })
+        .map(|(_, entity)| entity)
+        .collect()
+}
+
+fn predicate_matches(
+    predicate: &Predicate,
+    window: &Window,
+    entity: Entity,
+    windows: &Windows,
+    apps: &Query<&Application>,
+    tags: &Query<&Tags>,
+) -> bool {
+    match predicate {
+        Predicate::Focused => windows.focused().is_some_and(|(_, e)| e == entity),
+        Predicate::Id(id) => window.id() == *id,
+        Predicate::Title(matcher) => matcher.matches(&window.title().unwrap_or_default()),
+        Predicate::Role(matcher) => matcher.matches(&window.role().unwrap_or_default()),
+        Predicate::Bundle(matcher) => window_app(window, windows, apps)
+            .is_some_and(|app| matcher.matches(&app.bundle_id().unwrap_or_default())),
+        Predicate::App(matcher) => {
+            window_app(window, windows, apps).is_some_and(|app| matcher.matches(app.name()))
+        }
+        Predicate::Tag(name) => tags.get(entity).is_ok_and(|t| t.0.contains(name)),
+        Predicate::Mouse => {
+            // Window-under-cursor targeting needs hit-test plumbing; not yet supported.
+            warn!("selector predicate 'mouse' is not yet supported");
+            false
+        }
+    }
+}
+
+fn window_app<'a>(
+    window: &Window,
+    windows: &Windows,
+    apps: &'a Query<&Application>,
+) -> Option<&'a Application> {
+    let (_, _, parent) = windows.find_parent(window.id())?;
+    apps.get(parent).ok()
 }
 
 /// Retrieves a window `Entity` in a specified direction relative to a `current_window_id` within a `LayoutStrip`.
