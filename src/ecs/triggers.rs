@@ -25,7 +25,7 @@ use crate::ecs::state::PaneruState;
 use crate::ecs::workspace::RestoreFocusMarker;
 use crate::ecs::{
     ActiveWorkspaceMarker, Bounds, DockPosition, Initializing, LayoutPosition, Position,
-    ResizeMarker, RestoreWindowState, Scrolling, SendMessageTrigger, SpawnCommandsExt,
+    ResizeMarker, RestoreWindowState, Scrolling, SendMessageTrigger, SpawnCommandsExt, Tags,
     VerifyWindowPosition, WidthRatio, WindowProperties,
 };
 use crate::events::Event;
@@ -1022,6 +1022,30 @@ pub(super) fn apply_window_defaults(
             // Re-read the actual OS size: the app may enforce a minimum width
             // that differs from our request.
             _ = window.update_frame().inspect_err(|err| error!("{err}"));
+        }
+    }
+}
+
+/// Assigns configured launch tags (`[windows] tags = [...]`) to newly-added
+/// windows. Kept independent of `apply_window_defaults`: it only reads `&Window`
+/// and inserts `Tags`, touching no positional data, so its scheduling can never
+/// affect window layout.
+#[allow(clippy::needless_pass_by_value)]
+pub(super) fn apply_launch_tags(
+    added: Populated<(Entity, &Window, &ChildOf), Added<Window>>,
+    apps: Query<&Application>,
+    config: Res<Config>,
+    mut commands: Commands,
+) {
+    for (entity, window, child) in added {
+        let Ok(app) = apps.get(child.parent()) else {
+            continue;
+        };
+        let tags = WindowProperties::new(app, window, &config).tags();
+        if !tags.is_empty()
+            && let Ok(mut entity_commands) = commands.get_entity(entity)
+        {
+            entity_commands.try_insert(Tags(tags));
         }
     }
 }

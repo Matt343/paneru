@@ -1343,6 +1343,11 @@ pub struct WindowParams {
     /// Resolved `(keycode, modifiers)` pairs from `bindings_passthrough`.
     #[serde(skip)]
     parsed_passthrough: Vec<(u8, Modifiers)>,
+    /// Tags to assign to matching windows when they are first managed, e.g.
+    /// `tags = ["work", "comms"]`. Targetable afterwards via `tag:<name>`
+    /// selectors (`paneru send-cmd window focus tag:work`).
+    #[serde(default)]
+    tags: Vec<String>,
 }
 
 impl WindowParams {
@@ -1362,12 +1367,18 @@ impl WindowParams {
             border_radius: None,
             bindings_passthrough: Vec::new(),
             parsed_passthrough: Vec::new(),
+            tags: Vec::new(),
         }
     }
 
     /// Returns the resolved passthrough keybindings for this window rule.
     pub fn passthrough_keys(&self) -> &[(u8, Modifiers)] {
         &self.parsed_passthrough
+    }
+
+    /// Returns the tags to assign to matching windows on launch.
+    pub fn launch_tags(&self) -> &[String] {
+        &self.tags
     }
 
     /// Parses the grid string into `(x_ratio, y_ratio, w_ratio, h_ratio)`, all 0.0–1.0.
@@ -2213,6 +2224,7 @@ fn test_grid_ratios() {
         border_radius: None,
         bindings_passthrough: vec![],
         parsed_passthrough: vec![],
+        tags: vec![],
     };
 
     // Standard 2x2 grid, cell (1,1), span 1x1 → bottom-right quarter.
@@ -2352,6 +2364,37 @@ floating = true
     let props = config.find_window_properties("Screenshot 1", "com.hegenberg.BetterTouchTool");
     assert_eq!(props.len(), 1);
     assert_eq!(props[0].floating, Some(true));
+}
+
+#[test]
+fn test_window_rule_launch_tags() {
+    let input = r#"
+[options]
+
+[bindings]
+
+[windows.term]
+bundle_id = "com.apple.Terminal"
+title = ".*"
+tags = ["work", "comms"]
+
+[windows.notags]
+bundle_id = "com.example.other"
+title = ".*"
+"#;
+    let config = Config::try_from(input).expect("config should parse");
+
+    let props = config.find_window_properties("anything", "com.apple.Terminal");
+    assert_eq!(props.len(), 1);
+    assert_eq!(
+        props[0].launch_tags(),
+        &["work".to_string(), "comms".to_string()]
+    );
+
+    // A rule without tags defaults to an empty list.
+    let props = config.find_window_properties("anything", "com.example.other");
+    assert_eq!(props.len(), 1);
+    assert!(props[0].launch_tags().is_empty());
 }
 
 #[test]

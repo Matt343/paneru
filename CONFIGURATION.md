@@ -246,6 +246,7 @@ Define specific behaviors for applications based on their Title or Bundle ID.
 | `horizontal_padding` | Integer | Gaps to the left/right of this window. |
 | `vertical_padding` | Integer | Gaps to the top/bottom of this window. |
 | `bindings_passthrough`| Array (String)| Keys that should bypass Paneru and go directly to the app. |
+| `tags` | Array (String)| Tags assigned to matching windows on launch, targetable later via `tag:<name>` selectors (see Selectors below). |
 
 **Example:**
 ```toml
@@ -254,7 +255,34 @@ title = ".*"
 bundle_id = "com.apple.Terminal"
 horizontal_padding = 5
 bindings_passthrough = ["ctrl-h", "ctrl-l"]
+tags = ["work", "comms"]
 ```
+
+### Selectors and tags (CLI)
+
+Window commands sent over the CLI can target windows other than the focused one
+by appending a selector — one or more `key:value` predicates (ANDed), or the bare
+keyword `focused`. Selectors are CLI/IPC-only; keybindings always act on the
+focused window.
+
+Selector keys: `id:<winid>`, `bundle:<id>`, `app:<name>`, `title:<text>`,
+`role:<role>`, `tag:<name>`. String values match exactly, or as a regex when
+prefixed with `~` (e.g. `title:~Slack`).
+
+```sh
+# Focus a specific window (single-target; refuses a group match)
+paneru send-cmd window focus id:12345
+paneru send-cmd window focus bundle:com.apple.Terminal
+
+# Tag/untag/toggle groups of windows
+paneru send-cmd window tag work bundle:com.apple.Terminal
+paneru send-cmd window untag work tag:work
+paneru send-cmd window tagtoggle pinned id:12345
+```
+
+Combined with launch `tags`, you can open several windows pre-tagged and then
+operate on them as a group (e.g. tag them `work` in `[windows]`, then
+`window focus tag:work`).
 
 ### Forcing management of LSUIElement or non-standard windows
 

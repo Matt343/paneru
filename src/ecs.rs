@@ -102,6 +102,7 @@ pub fn register_systems(app: &mut bevy::app::App) {
                 triggers::apply_window_defaults,
                 systems::detect_tabbed_windows.run_if(native_tabs_enabled),
                 triggers::apply_window_positions,
+                triggers::apply_launch_tags,
             )
                 .chain(),
             (
@@ -630,6 +631,14 @@ impl WindowProperties {
             .iter()
             .flat_map(|p| p.passthrough_keys().to_vec())
             .collect::<Vec<_>>()
+    }
+
+    /// Union of the launch tags across every matching window rule.
+    pub fn tags(&self) -> std::collections::HashSet<String> {
+        self.params
+            .iter()
+            .flat_map(|p| p.launch_tags().iter().cloned())
+            .collect()
     }
 
     pub fn width_ratio(&self) -> Option<f64> {
