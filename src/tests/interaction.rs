@@ -3,17 +3,17 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use objc2_core_foundation::CGPoint;
 
-use crate::commands::{Command, Direction, MoveFocus, Operation};
+use crate::commands::{Command, Direction, MoveFocus, Operation, Predicate, Selector};
 use crate::config::{Config, MainOptions, WindowParams, parse_command};
 use crate::ecs::display::FloatingLayer;
 use crate::ecs::{
-    ActiveWorkspaceMarker, FocusedMarker, NativeFullscreenMarker, Position, Unmanaged,
+    ActiveWorkspaceMarker, FocusedMarker, NativeFullscreenMarker, Position, Tags, Unmanaged,
     layout::LayoutStrip,
 };
 use crate::ecs::{RepositionMarker, SpawnWindowTrigger};
 use crate::events::Event;
 use crate::manager::{Origin, Size, Window};
-use crate::platform::Modifiers;
+use crate::platform::{Modifiers, WinID};
 use crate::{assert_focused, assert_window_at, assert_window_size};
 
 use super::*;
@@ -1935,4 +1935,157 @@ fn test_stack_unstack_brings_focused_window_into_view() {
             assert_window_at!(world, 1, 0, 20);
         })
         .run(commands);
+}
+
+/// Returns the `(workspace_id, virtual_index)` of the strip containing the
+/// window, or `None` if it isn't in any strip (e.g. floating).
+fn window_virtual_location(world: &mut World, window_id: WinID) -> Option<(WorkspaceId, u32)> {
+    let entity = find_window_entity(window_id, world);
+    let mut query = world.query::<&LayoutStrip>();
+    query
+        .iter(world)
+        .find(|strip| strip.index_of(entity).is_ok())
+        .map(|strip| (strip.id(), strip.virtual_index))
+}
+
+#[test]
+fn test_group_virtual_move_with_tag_selector() {
+    let harness = TestHarness::new().with_windows(4).with_focused_window(0);
+
+    harness
+        .on_iteration(0, |world, _state| {
+            for id in [1, 2] {
+                let entity = find_window_entity(id, world);
+                world
+                    .entity_mut(entity)
+                    .insert(Tags(std::collections::HashSet::from(["work".to_string()])));
+            }
+        })
+        .on_iteration(2, |world, _state| {
+            // Both tagged windows moved to virtual strip 1 together.
+            assert_eq!(
+                window_virtual_location(world, 1),
+                Some((TEST_WORKSPACE_ID, 1))
+            );
+            assert_eq!(
+                window_virtual_location(world, 2),
+                Some((TEST_WORKSPACE_ID, 1))
+            );
+            // Untagged windows stayed on virtual strip 0.
+            assert_eq!(
+                window_virtual_location(world, 0),
+                Some((TEST_WORKSPACE_ID, 0))
+            );
+            assert_eq!(
+                window_virtual_location(world, 3),
+                Some((TEST_WORKSPACE_ID, 0))
+            );
+            // Stay semantics: focus did not follow the moved windows.
+            assert_focused!(world, 0);
+        })
+        .run(vec![
+            Event::MenuOpened { window_id: 0 },
+            Event::Command {
+                command: Command::Window {
+                    op: Operation::VirtualMoveNumber(1, MoveFocus::Stay),
+                    target: Selector(vec![Predicate::Tag("work".to_string())]),
+                },
+            },
+            Event::Command {
+                command: Command::PrintState,
+            },
+        ]);
+}
+
+#[test]
+fn test_group_virtual_move_follow_focuses_first_moved_window() {
+    let harness = TestHarness::new().with_windows(4).with_focused_window(0);
+
+    harness
+        .on_iteration(0, |world, _state| {
+            let entity = find_window_entity(2, world);
+            world
+                .entity_mut(entity)
+                .insert(Tags(std::collections::HashSet::from(["work".to_string()])));
+        })
+        .on_iteration(2, |world, _state| {
+            assert_eq!(
+                window_virtual_location(world, 2),
+                Some((TEST_WORKSPACE_ID, 1))
+            );
+            // Follow semantics: the moved window is focused and its strip active.
+            assert_focused!(world, 2);
+            let mut query = world.query_filtered::<&LayoutStrip, With<ActiveWorkspaceMarker>>();
+            let active = query.iter(world).next().expect("an active workspace strip");
+            assert_eq!(active.virtual_index, 1);
+        })
+        .run(vec![
+            Event::MenuOpened { window_id: 0 },
+            Event::Command {
+                command: Command::Window {
+                    op: Operation::VirtualMoveNumber(1, MoveFocus::Follow),
+                    target: Selector(vec![Predicate::Tag("work".to_string())]),
+                },
+            },
+            Event::Command {
+                command: Command::PrintState,
+            },
+        ]);
+}
+
+#[test]
+fn test_group_virtual_move_pulls_windows_from_other_workspaces() {
+    let harness = TestHarness::new()
+        .with_windows(2)
+        .with_focused_window(0)
+        .with_display(
+            EXT_DISPLAY_ID,
+            IRect::new(0, -EXT_DISPLAY_HEIGHT, EXT_DISPLAY_WIDTH, 0),
+            vec![EXT_WORKSPACE_ID],
+        );
+
+    // A window on the external display's workspace.
+    let ext_origin = Origin::new(0, -EXT_DISPLAY_HEIGHT + TEST_MENUBAR_HEIGHT);
+    let size = Size::new(TEST_WINDOW_WIDTH, TEST_WINDOW_HEIGHT);
+    let ext_frame = IRect::from_corners(ext_origin, ext_origin + size);
+    harness
+        .mock_state
+        .spawn_window(TEST_PROCESS_ID, EXT_WORKSPACE_ID, 100, ext_frame);
+
+    harness
+        .on_iteration(0, |world, _state| {
+            // Tag one window on each workspace.
+            for id in [1, 100] {
+                let entity = find_window_entity(id, world);
+                world
+                    .entity_mut(entity)
+                    .insert(Tags(std::collections::HashSet::from(["work".to_string()])));
+            }
+        })
+        .on_iteration(2, |world, _state| {
+            // Both tagged windows — including the one from the other workspace —
+            // land in the target strip on the active workspace.
+            assert_eq!(
+                window_virtual_location(world, 1),
+                Some((TEST_WORKSPACE_ID, 1))
+            );
+            assert_eq!(
+                window_virtual_location(world, 100),
+                Some((TEST_WORKSPACE_ID, 1))
+            );
+            // Stay semantics: focus stays on the active workspace.
+            assert_focused!(world, 0);
+        })
+        .run(vec![
+            Event::MenuOpened { window_id: 0 },
+            Event::Command {
+                command: Command::Window {
+                    op: Operation::VirtualMoveNumber(1, MoveFocus::Stay),
+                    target: Selector(vec![Predicate::Tag("work".to_string())]),
+                },
+            },
+            Event::Command {
+                command: Command::PrintState,
+            },
+        ]);
 }

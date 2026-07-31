@@ -278,11 +278,18 @@ paneru send-cmd window focus bundle:com.apple.Terminal
 paneru send-cmd window tag work bundle:com.apple.Terminal
 paneru send-cmd window untag work tag:work
 paneru send-cmd window tagtoggle pinned id:12345
+
+# Move a group of windows to a virtual workspace. Every matching window —
+# including ones on other workspaces — is moved to the target strip on the
+# current workspace. With virtualmove (follow), the first matched window takes
+# focus; with virtualsend (stay), the view does not change.
+paneru send-cmd window virtualmove 2 tag:work
+paneru send-cmd window virtualsendnum 3 bundle:com.apple.Terminal
 ```
 
 Combined with launch `tags`, you can open several windows pre-tagged and then
 operate on them as a group (e.g. tag them `work` in `[windows]`, then
-`window focus tag:work`).
+`window focus tag:work` or `window virtualmove 2 tag:work`).
 
 ### Forcing management of LSUIElement or non-standard windows
 

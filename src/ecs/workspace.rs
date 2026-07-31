@@ -16,7 +16,10 @@ use std::time::Duration;
 use tracing::{Level, debug, error, instrument, warn};
 
 use super::{ActiveDisplayMarker, SpawnWindowTrigger};
-use crate::commands::{Direction, MoveFocus, Operation, filter_window_operations};
+use crate::commands::{
+    Direction, MoveFocus, Operation, filter_window_commands, filter_window_operations,
+    resolve_targets,
+};
 use crate::config::Config;
 use crate::ecs::focus::FocusHistory;
 use crate::ecs::layout::LayoutStrip;
@@ -24,7 +27,7 @@ use crate::ecs::params::{ActiveDisplay, Windows};
 use crate::ecs::{
     ActiveWorkspaceMarker, Bounds, DockPosition, FocusedMarker, Initializing,
     NativeFullscreenMarker, Position, RefreshWindowSizes, RepositionMarker, Scrolling,
-    SelectedVirtualMarker, SpawnCommandsExt, Timeout, Unmanaged,
+    SelectedVirtualMarker, SpawnCommandsExt, Tags, Timeout, Unmanaged,
 };
 use crate::errors::Result;
 use crate::events::Event;
@@ -70,6 +73,13 @@ impl Plugin for WorkspaceEventsPlugin {
         app.add_observer(cleanup_active_workspace_marker)
             .add_observer(cleanup_selected_space_marker);
     }
+}
+
+/// A group of `VirtualMoveMarker`s sharing a target virtual index, processed
+/// as one unit so the move creates at most one new strip per target.
+struct MoveBatch {
+    target_idx: u32,
+    members: Vec<(Entity, bool)>, // (window, follow)
 }
 
 /// Marker component to move a window to a specific virtual index on its current workspace.
@@ -658,37 +668,110 @@ fn handle_virtual_window_moves(
 
     let (display_entity, active_display, dock) = *active_display;
     let viewport = active_display.actual_display_bounds(dock, &config);
+
+    // Group markers by target virtual index so a group move creates at most one
+    // new strip per target: strips spawned via commands are not visible to the
+    // workspaces query until the next command flush, so moving windows
+    // one-by-one would spawn a duplicate strip for every additional window.
+    let mut batches: Vec<MoveBatch> = Vec::new();
     for (window_entity, move_marker) in &moved_windows {
-        let moving_entities = workspaces
+        let group = workspaces
             .get(source_entity)
             .ok()
             .and_then(|(_, strip, _, _, _)| strip.tab_group(window_entity))
             .unwrap_or_else(|| vec![window_entity]);
-        for moving_entity in &moving_entities {
-            if let Ok(mut entity_commands) = commands.get_entity(*moving_entity) {
+        for entity in &group {
+            if let Ok(mut entity_commands) = commands.get_entity(*entity) {
                 entity_commands.try_remove::<VirtualMoveMarker>();
             }
         }
         let follow = matches!(move_marker.move_focus, MoveFocus::Follow);
-
         let target_idx = move_marker.target_virtual_index;
-        let target = workspaces.iter().find_map(|(entity, strip, _, _, _)| {
-            (strip.id() == workspace_id && strip.virtual_index == target_idx).then_some(entity)
-        });
+        match batches.iter_mut().find(|b| b.target_idx == target_idx) {
+            Some(batch) => batch.members.push((window_entity, follow)),
+            None => batches.push(MoveBatch {
+                target_idx,
+                members: vec![(window_entity, follow)],
+            }),
+        }
+    }
 
-        // Must be captured before strip.remove below.
+    for batch in batches {
+        let target_idx = batch.target_idx;
+
+        // Union of every marked window's tab group (deduped), in marker order.
+        let mut moving_entities: Vec<Entity> = Vec::new();
+        for (window_entity, _) in &batch.members {
+            let group = workspaces
+                .get(source_entity)
+                .ok()
+                .and_then(|(_, strip, _, _, _)| strip.tab_group(*window_entity))
+                .unwrap_or_else(|| vec![*window_entity]);
+            for entity in group {
+                if !moving_entities.contains(&entity) {
+                    moving_entities.push(entity);
+                }
+            }
+        }
+
+        let follow_window = batch
+            .members
+            .iter()
+            .find(|(_, follow)| *follow)
+            .map(|(entity, _)| *entity);
+        let batch_follow = follow_window.is_some();
+
+        // Group moves (selector targets) can pull windows in from other
+        // workspaces; those have no position or neighbour on the source strip.
+        let member_on_source = |entity: Entity| {
+            workspaces
+                .get(source_entity)
+                .ok()
+                .is_some_and(|(_, strip, _, _, _)| strip.contains(entity))
+        };
+        let on_source_strip = batch
+            .members
+            .iter()
+            .any(|(entity, _)| member_on_source(*entity));
+        let primary = batch
+            .members
+            .iter()
+            .map(|(entity, _)| *entity)
+            .find(|entity| member_on_source(*entity))
+            .unwrap_or(batch.members[0].0);
+
+        // Must be captured before strip.remove below. A neighbour that is itself
+        // moving doesn't keep the source alive, so fall back to any window that
+        // remains after the move.
         let source_neighbour =
             workspaces
                 .get(source_entity)
                 .ok()
                 .and_then(|(_, strip, _, _, _)| {
                     strip
-                        .left_neighbour(window_entity)
-                        .or_else(|| strip.right_neighbour(window_entity))
+                        .left_neighbour(primary)
+                        .or_else(|| strip.right_neighbour(primary))
+                        .filter(|entity| !moving_entities.contains(entity))
+                        .or_else(|| {
+                            strip
+                                .all_windows()
+                                .iter()
+                                .copied()
+                                .find(|entity| !moving_entities.contains(entity))
+                        })
                 });
         // If source will be empty after the move, Stay becomes Follow
-        // since there's nothing left to look at.
-        let stay = !follow && source_neighbour.is_some();
+        // since there's nothing left to look at. Cross-workspace Stay instead
+        // stages the move without any focus churn or view switch.
+        let stay = if on_source_strip {
+            !batch_follow && source_neighbour.is_some()
+        } else {
+            !batch_follow
+        };
+
+        let target = workspaces.iter().find_map(|(entity, strip, _, _, _)| {
+            (strip.id() == workspace_id && strip.virtual_index == target_idx).then_some(entity)
+        });
 
         // With `insert_windows_mid_strip`, the window keeps its current on-screen
         // x. For an existing destination, work out the column slot nearest that x
@@ -696,7 +779,7 @@ fn handle_virtual_window_moves(
         // window just sits at that x.
         let moved_left = config
             .insert_windows_mid_strip()
-            .then(|| windows.moving_frame(window_entity).map(|frame| frame.min.x))
+            .then(|| windows.moving_frame(primary).map(|frame| frame.min.x))
             .flatten();
         let mid_placement = moved_left.and_then(|moved_left| {
             let (_, strip, position, _, previous) = workspaces.get(target?).ok()?;
@@ -726,7 +809,7 @@ fn handle_virtual_window_moves(
                 // onscreen when the user later switches to this workspace.
                 spawned.insert(PreviousStripPosition {
                     origin: shown,
-                    focus: Some(window_entity),
+                    focus: Some(primary),
                 });
             }
             spawned.id()
@@ -735,14 +818,11 @@ fn handle_virtual_window_moves(
         // Preserve the source strip's scroll position for when the user returns.
         if !stay
             && let Ok(mut entity_commands) = commands.get_entity(source_entity)
-            && let Ok((_, source_strip, position, _, _)) = workspaces.get(source_entity)
+            && let Ok((_, _, position, _, _)) = workspaces.get(source_entity)
         {
-            let focus = source_strip
-                .left_neighbour(window_entity)
-                .or_else(|| source_strip.right_neighbour(window_entity));
             entity_commands.try_insert(PreviousStripPosition {
                 origin: position.0,
-                focus,
+                focus: source_neighbour,
             });
         }
 
@@ -781,7 +861,17 @@ fn handle_virtual_window_moves(
             entity_commands.try_insert(ActiveWorkspaceMarker);
         }
 
-        if stay && let Some(neighbour) = source_neighbour {
+        if stay && !on_source_strip {
+            // Cross-workspace Stay: the window already moved strips above. No
+            // focus churn, no view switch — just force a relayout pass on the
+            // destination strip.
+            if let Ok(mut position) = workspaces
+                .get_mut(target_entity)
+                .map(|(_, _, pos, _, _)| pos)
+            {
+                position.set_changed();
+            }
+        } else if stay && let Some(neighbour) = source_neighbour {
             // Layout chain repositions the window offscreen with its hidden strip.
             commands.focus_entity(neighbour, false);
 
@@ -793,25 +883,29 @@ fn handle_virtual_window_moves(
                 position.set_changed();
             }
         } else {
+            // Follow (or empty-source Stay turned Follow): focus the window that
+            // carried the Follow marker, falling back to the first moved window.
+            let focus_window = follow_window.unwrap_or(primary);
             let previous_position = workspaces
                 .get_mut(target_entity)
                 .ok()
                 .and_then(|(_, _, _, _, previos_pos)| previos_pos);
             if let Some(mut previous) = previous_position {
-                previous.focus = Some(window_entity);
+                previous.focus = Some(focus_window);
             }
-            commands.reshuffle_around(window_entity);
+            commands.reshuffle_around(focus_window);
 
             if mid_placement.is_none()
-                && let Ok(mut entity_commands) = commands.get_entity(window_entity)
+                && let Ok(mut entity_commands) = commands.get_entity(focus_window)
             {
                 entity_commands.try_remove::<FocusedMarker>();
-                commands.focus_entity(window_entity, false);
+                commands.focus_entity(focus_window, false);
             }
         }
         debug!(
-            "Moved window {} to virtual workspace {}",
-            window_entity, target_idx
+            "Moved {} window(s) to virtual workspace {}",
+            moving_entities.len(),
+            target_idx
         );
     }
 }
@@ -937,15 +1031,18 @@ fn switch_virtual_workspace_bind(
 
 /// Handles the keybinding to move windows between virtual workspaces.
 #[instrument(level = Level::DEBUG, skip_all)]
-#[allow(clippy::needless_pass_by_value)]
+#[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)]
 fn move_virtual_workspace_bind(
     mut messages: MessageReader<Event>,
     windows: Windows,
+    apps: Query<&Application>,
+    tags: Query<&Tags>,
+    workspaces: Query<&LayoutStrip>,
     active_display: ActiveDisplay,
     config: Res<Config>,
     mut commands: Commands,
 ) {
-    let Some(operation) = filter_window_operations(&mut messages, |op| {
+    let Some((operation, selector)) = filter_window_commands(&mut messages, |op| {
         matches!(
             op,
             Operation::VirtualMove(_, _) | Operation::VirtualMoveNumber(_, _)
@@ -955,16 +1052,27 @@ fn move_virtual_workspace_bind(
         return;
     };
 
-    let Some((_, focused_entity)) = windows.focused() else {
-        return;
+    // No selector (keybindings and legacy commands): the focused window, exactly
+    // as before. An explicit selector resolves to every matching window across
+    // all workspaces, all moved to the target strip on this workspace.
+    let targets = if selector.is_focused_default() {
+        windows
+            .focused()
+            .map(|(_, entity)| vec![entity])
+            .unwrap_or_default()
+    } else {
+        resolve_targets(selector, &windows, &apps, &tags)
     };
+    if targets.is_empty() {
+        return;
+    }
 
-    let current_virtual_index = active_display.active_strip().virtual_index;
+    let active_strip = active_display.active_strip();
+    let workspace_id = active_strip.id();
+    let current_virtual_index = active_strip.virtual_index;
 
     let (target_virtual_index, move_focus) = match operation {
-        Operation::VirtualMove(Direction::South, move_focus)
-            if active_display.active_strip().len() > 1 =>
-        {
+        Operation::VirtualMove(Direction::South, move_focus) if active_strip.len() > 1 => {
             (current_virtual_index + 1, *move_focus)
         }
         Operation::VirtualMove(Direction::North, move_focus) => {
@@ -974,26 +1082,48 @@ fn move_virtual_workspace_bind(
             (current_virtual_index - 1, *move_focus)
         }
         Operation::VirtualMoveNumber(target_virtual_index, move_focus) => {
-            if *target_virtual_index == current_virtual_index {
-                return;
-            }
             (*target_virtual_index, *move_focus)
         }
         _ => return,
     };
 
-    if let Ok(mut entity_commands) = commands.get_entity(focused_entity) {
-        entity_commands.try_insert(VirtualMoveMarker {
-            target_virtual_index,
-            move_focus,
-        });
+    // Skip windows already on the target strip (this also subsumes the legacy
+    // same-index no-op for the focused-window path).
+    let targets: Vec<Entity> = targets
+        .into_iter()
+        .filter(|entity| {
+            !workspaces.iter().any(|strip| {
+                strip.id() == workspace_id
+                    && strip.virtual_index == target_virtual_index
+                    && strip.contains(*entity)
+            })
+        })
+        .collect();
+    let Some((&first, rest)) = targets.split_first() else {
+        return;
+    };
+
+    // The first window carries the command's focus semantics; the rest always
+    // Stay, so a group move performs at most one view switch.
+    for (entity, focus) in std::iter::once((first, move_focus))
+        .chain(rest.iter().map(|entity| (*entity, MoveFocus::Stay)))
+    {
+        if let Ok(mut entity_commands) = commands.get_entity(entity) {
+            entity_commands.try_insert(VirtualMoveMarker {
+                target_virtual_index,
+                move_focus: focus,
+            });
+        }
     }
 
     if move_focus == MoveFocus::Follow && config.workspace_popup_status() {
         commands.flash_message(format!("{}", target_virtual_index + 1), 1.0);
     }
 
-    debug!("Moving {focused_entity} to new virtual space {target_virtual_index}");
+    debug!(
+        "Moving {} window(s) to new virtual space {target_virtual_index}",
+        targets.len()
+    );
 }
 
 #[allow(clippy::needless_pass_by_value, clippy::type_complexity)]
