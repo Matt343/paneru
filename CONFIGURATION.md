@@ -291,6 +291,10 @@ Combined with launch `tags`, you can open several windows pre-tagged and then
 operate on them as a group (e.g. tag them `work` in `[windows]`, then
 `window focus tag:work` or `window virtualmove 2 tag:work`).
 
+Tags are included in the session state, so they survive a Paneru restart and
+are re-applied to their windows on session restore. They are also exposed in
+the `paneru query state` JSON output under each window's `tags` field.
+
 ### Forcing management of LSUIElement or non-standard windows
 
 Some applications (e.g., BetterTouchTool, ProtonVPN) are flagged as background apps

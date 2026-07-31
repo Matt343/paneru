@@ -8,7 +8,7 @@ use crate::ecs::state::{
     PaneruState, SavedColumn, SavedDisplay, SavedRect, SavedStrip, SavedWindow, SavedWorkspace,
 };
 use crate::ecs::workspace::PreviousStripPosition;
-use crate::ecs::{SpawnWindowTrigger, Unmanaged};
+use crate::ecs::{SpawnWindowTrigger, Tags, Unmanaged};
 use crate::events::Event;
 use crate::manager::{Display, Origin, Size};
 use crate::platform::{ProcessSerialNumber, WorkspaceId};
@@ -716,5 +716,62 @@ fn saved_window(window_id: i32) -> SavedWindow {
         identifier: String::new(),
         role: "AXWindow".to_string(),
         subrole: "AXStandardWindow".to_string(),
+        tags: vec![],
     }
+}
+
+#[test]
+fn test_startup_restore_reapplies_saved_tags() {
+    let mut tagged = saved_window(0);
+    tagged.tags = vec!["comms".to_string(), "work".to_string()];
+
+    let state = PaneruState {
+        version: 2,
+        timestamp: 123_456_789,
+        active_display_id: Some(TEST_DISPLAY_ID),
+        displays: vec![SavedDisplay {
+            display_id: TEST_DISPLAY_ID,
+            bounds: SavedRect {
+                min_x: 0,
+                min_y: TEST_MENUBAR_HEIGHT,
+                max_x: TEST_DISPLAY_WIDTH,
+                max_y: TEST_DISPLAY_HEIGHT,
+            },
+            active: true,
+            workspace_ids: vec![TEST_WORKSPACE_ID],
+        }],
+        workspaces: vec![SavedWorkspace {
+            workspace_id: TEST_WORKSPACE_ID,
+            display_id: Some(TEST_DISPLAY_ID),
+            active_virtual_index: Some(0),
+            strips: vec![SavedStrip {
+                virtual_index: 0,
+                columns: vec![
+                    SavedColumn::Single(tagged),
+                    SavedColumn::Single(saved_window(1)),
+                ],
+            }],
+        }],
+    };
+
+    let mut harness = TestHarness::new().with_windows(2).with_state(state);
+
+    for _ in 0..5 {
+        harness.app.update();
+    }
+
+    let world = harness.world();
+
+    // The tagged window got its tags back.
+    let entity_0 = find_window_entity(0, world);
+    let tags = world
+        .entity(entity_0)
+        .get::<Tags>()
+        .expect("restored window should have its saved tags re-applied");
+    assert!(tags.0.contains("work"));
+    assert!(tags.0.contains("comms"));
+
+    // The untagged window has no Tags component.
+    let entity_1 = find_window_entity(1, world);
+    assert!(world.entity(entity_1).get::<Tags>().is_none());
 }

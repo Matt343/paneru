@@ -20,7 +20,7 @@ use crate::ecs::state::{
 use crate::ecs::workspace::PreviousStripPosition;
 use crate::ecs::{
     ActiveDisplayMarker, ActiveWorkspaceMarker, RefreshWindowSizes, RestoreWindowState,
-    SpawnCommandsExt, Unmanaged,
+    SpawnCommandsExt, Tags, Unmanaged,
 };
 use crate::manager::{Application, Display, Window};
 use crate::platform::{Pid, WinID, WorkspaceId};
@@ -139,6 +139,8 @@ pub(crate) struct RestorePlan {
     pub consumed_entities: HashSet<Entity>,
     pub ignored_missing_windows: usize,
     pub skipped_ambiguous_matches: usize,
+    /// Tags saved on each matched window, re-applied when the plan is executed.
+    pub window_tags: HashMap<Entity, Vec<String>>,
 }
 
 pub(crate) struct RestorePlanner<'a> {
@@ -251,37 +253,41 @@ impl<'a> RestorePlanner<'a> {
         current: &[CurrentWindowIdentity],
         plan: &mut RestorePlan,
     ) -> Option<Entity> {
-        if let Some(window) = current.iter().find(|window| {
+        let matched = if let Some(window) = current.iter().find(|window| {
             !plan.consumed_entities.contains(&window.entity)
                 && saved.hard_match(window.window_id, window.pid, &window.bundle_id)
         }) {
-            plan.consumed_entities.insert(window.entity);
-            return Some(window.entity);
-        }
+            Some(window.entity)
+        } else {
+            let fallback_matches = current
+                .iter()
+                .filter(|window| {
+                    !plan.consumed_entities.contains(&window.entity)
+                        && saved.fallback_match(window)
+                        && !self.current_window_has_saved_hard_match(window)
+                })
+                .collect::<Vec<_>>();
 
-        let fallback_matches = current
-            .iter()
-            .filter(|window| {
-                !plan.consumed_entities.contains(&window.entity)
-                    && saved.fallback_match(window)
-                    && !self.current_window_has_saved_hard_match(window)
-            })
-            .collect::<Vec<_>>();
+            match fallback_matches.as_slice() {
+                [window] => Some(window.entity),
+                [] => {
+                    plan.ignored_missing_windows += 1;
+                    None
+                }
+                _ => {
+                    plan.skipped_ambiguous_matches += 1;
+                    None
+                }
+            }
+        };
 
-        match fallback_matches.as_slice() {
-            [window] => {
-                plan.consumed_entities.insert(window.entity);
-                Some(window.entity)
-            }
-            [] => {
-                plan.ignored_missing_windows += 1;
-                None
-            }
-            _ => {
-                plan.skipped_ambiguous_matches += 1;
-                None
+        if let Some(entity) = matched {
+            plan.consumed_entities.insert(entity);
+            if !saved.tags.is_empty() {
+                plan.window_tags.insert(entity, saved.tags.clone());
             }
         }
+        matched
     }
 
     fn current_window_has_saved_hard_match(&self, current: &CurrentWindowIdentity) -> bool {
@@ -486,6 +492,13 @@ pub(super) fn restore_window_state(
     for entity in &plan.consumed_entities {
         if let Ok(mut entity_commands) = commands.get_entity(*entity) {
             entity_commands.try_remove::<Unmanaged>();
+        }
+    }
+
+    // Re-apply tags saved on matched windows.
+    for (entity, tags) in &plan.window_tags {
+        if let Ok(mut entity_commands) = commands.get_entity(*entity) {
+            entity_commands.try_insert(Tags(tags.iter().cloned().collect()));
         }
     }
 

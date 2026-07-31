@@ -18,7 +18,8 @@ use crate::ecs::layout::LayoutStrip;
 use crate::ecs::params::Windows;
 use crate::ecs::state::{PaneruActiveState, PaneruQueryState, PaneruVirtualWorkspaceState};
 use crate::ecs::{
-    ActiveDisplayMarker, ActiveWorkspaceMarker, FocusedMarker, SelectedVirtualMarker, Unmanaged,
+    ActiveDisplayMarker, ActiveWorkspaceMarker, FocusedMarker, SelectedVirtualMarker, Tags,
+    Unmanaged,
 };
 use crate::events::Event;
 use crate::manager::{Application, Display, WindowManager};
@@ -189,6 +190,7 @@ fn state_query_handler(
     displays: Query<(&Display, Entity, Has<ActiveDisplayMarker>)>,
     windows: Windows,
     apps: Query<&Application>,
+    window_tags: Query<&Tags>,
     window_manager: Res<WindowManager>,
 ) {
     for event in messages.read() {
@@ -196,11 +198,17 @@ fn state_query_handler(
             continue;
         };
 
-        let response =
-            PaneruQueryState::extract(&workspaces, &displays, &windows, &apps, &window_manager)
-                .map_err(|err| err.to_string())
-                .and_then(|state| state.to_query_json(*kind).map_err(|err| err.to_string()))
-                .unwrap_or_else(|err| json!({ "error": err }).to_string());
+        let response = PaneruQueryState::extract(
+            &workspaces,
+            &displays,
+            &windows,
+            &apps,
+            &window_tags,
+            &window_manager,
+        )
+        .map_err(|err| err.to_string())
+        .and_then(|state| state.to_query_json(*kind).map_err(|err| err.to_string()))
+        .unwrap_or_else(|err| json!({ "error": err }).to_string());
         _ = respond_to.send(response);
     }
 }
@@ -350,6 +358,7 @@ fn state_event_broadcast_handler(
     displays: Query<(&Display, Entity, Has<ActiveDisplayMarker>)>,
     windows: Windows,
     apps: Query<&Application>,
+    window_tags: Query<&Tags>,
     window_manager: Res<WindowManager>,
 ) {
     let events = messages.read().collect::<Vec<_>>();
@@ -377,7 +386,14 @@ fn state_event_broadcast_handler(
     }
 
     let state = if intent.requires_state() {
-        match PaneruQueryState::extract(&workspaces, &displays, &windows, &apps, &window_manager) {
+        match PaneruQueryState::extract(
+            &workspaces,
+            &displays,
+            &windows,
+            &apps,
+            &window_tags,
+            &window_manager,
+        ) {
             Ok(state) => Some(state),
             Err(err) => {
                 warn!("extracting query state for broadcast: {err}");
@@ -448,6 +464,7 @@ mod tests {
                 title: title.to_string(),
                 focused: active.focused_window_id == Some(window_id),
                 floating: false,
+                tags: vec![],
             })
             .collect();
 

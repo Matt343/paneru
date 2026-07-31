@@ -7,7 +7,7 @@ use crate::ecs::state::{
     PaneruQueryState, PaneruState, SavedColumn, SavedDisplay, SavedRect, SavedStackItem,
     SavedStrip, SavedWindow, SavedWorkspace,
 };
-use crate::ecs::{ActiveDisplayMarker, ActiveWorkspaceMarker, SelectedVirtualMarker};
+use crate::ecs::{ActiveDisplayMarker, ActiveWorkspaceMarker, SelectedVirtualMarker, Tags};
 use crate::events::Event;
 use crate::manager::{Application, Display, WindowManager};
 use crate::platform::{Pid, ProcessSerialNumber, WinID};
@@ -32,6 +32,7 @@ type StateExtractionState<'w, 's> = SystemState<(
     Query<'w, 's, (&'static Display, Entity, Has<ActiveDisplayMarker>)>,
     Windows<'w, 's>,
     Query<'w, 's, &'static Application>,
+    Query<'w, 's, &'static Tags>,
 )>;
 
 type QueryStateExtractionState<'w, 's> = SystemState<(
@@ -48,13 +49,22 @@ type QueryStateExtractionState<'w, 's> = SystemState<(
     Query<'w, 's, (&'static Display, Entity, Has<ActiveDisplayMarker>)>,
     Windows<'w, 's>,
     Query<'w, 's, &'static Application>,
+    Query<'w, 's, &'static Tags>,
     Res<'w, WindowManager>,
 )>;
 
 fn extract_query_state(world: &mut World) -> crate::errors::Result<PaneruQueryState> {
     let mut system_state: QueryStateExtractionState<'_, '_> = SystemState::new(world);
-    let (workspaces, displays, windows, apps, window_manager) = system_state.get(world)?;
-    PaneruQueryState::extract(&workspaces, &displays, &windows, &apps, &window_manager)
+    let (workspaces, displays, windows, apps, window_tags, window_manager) =
+        system_state.get(world)?;
+    PaneruQueryState::extract(
+        &workspaces,
+        &displays,
+        &windows,
+        &apps,
+        &window_tags,
+        &window_manager,
+    )
 }
 
 #[test]
@@ -68,6 +78,7 @@ fn test_state_serialization() {
         identifier: "finder-main".to_string(),
         role: "AXWindow".to_string(),
         subrole: "AXStandardWindow".to_string(),
+        tags: vec!["work".to_string(), "comms".to_string()],
     };
 
     let state = PaneruState {
@@ -113,6 +124,7 @@ fn test_state_restoration() {
         identifier: "finder-main".to_string(),
         role: "AXWindow".to_string(),
         subrole: "AXStandardWindow".to_string(),
+        tags: vec![],
     };
 
     let state = PaneruState {
@@ -152,10 +164,10 @@ fn test_state_extraction() {
 
     let world = harness.world();
     let mut system_state: StateExtractionState<'_, '_> = SystemState::new(world);
-    let (workspaces, displays, windows, apps) =
+    let (workspaces, displays, windows, apps, window_tags) =
         system_state.get(world).expect("failed to get world state");
 
-    let state = PaneruState::extract(&workspaces, &displays, &windows, &apps);
+    let state = PaneruState::extract(&workspaces, &displays, &windows, &apps, &window_tags);
 
     assert_eq!(state.workspaces.len(), 1);
     assert_eq!(state.active_display_id, Some(TEST_DISPLAY_ID));
@@ -196,10 +208,10 @@ fn test_state_serializes_display_and_active_virtual_workspace() {
     ));
 
     let mut system_state: StateExtractionState<'_, '_> = SystemState::new(world);
-    let (workspaces, displays, windows, apps) =
+    let (workspaces, displays, windows, apps, window_tags) =
         system_state.get(world).expect("failed to get world state");
 
-    let state = PaneruState::extract(&workspaces, &displays, &windows, &apps);
+    let state = PaneruState::extract(&workspaces, &displays, &windows, &apps, &window_tags);
 
     assert_eq!(state.version, 2);
     assert_eq!(state.active_display_id, Some(TEST_DISPLAY_ID));
@@ -246,10 +258,10 @@ fn test_state_extraction_includes_parentless_layout_strips() {
     world.spawn(LayoutStrip::new(parentless_workspace_id, 0));
 
     let mut system_state: StateExtractionState<'_, '_> = SystemState::new(world);
-    let (workspaces, displays, windows, apps) =
+    let (workspaces, displays, windows, apps, window_tags) =
         system_state.get(world).expect("failed to get world state");
 
-    let state = PaneruState::extract(&workspaces, &displays, &windows, &apps);
+    let state = PaneruState::extract(&workspaces, &displays, &windows, &apps, &window_tags);
 
     let parentless_workspace = state
         .workspaces
@@ -507,6 +519,7 @@ fn saved_window(window_id: WinID, pid: Pid, bundle_id: &str, title: &str) -> Sav
         identifier: "main".to_string(),
         role: "AXWindow".to_string(),
         subrole: "AXStandardWindow".to_string(),
+        tags: vec![],
     }
 }
 
@@ -762,4 +775,42 @@ fn test_query_state_tracks_float_after_virtual_workspace_is_reaped() {
             assert!(live_workspace.windows[0].floating);
         })
         .run(commands);
+}
+
+#[test]
+fn test_state_deserializes_without_tags_field() {
+    // State files written before tags existed have no `tags` key on windows;
+    // serde(default) must fill it in so old snapshots keep loading.
+    let json = r#"{
+        "version": 2,
+        "timestamp": 123456789,
+        "active_display_id": 1,
+        "displays": [],
+        "workspaces": [{
+            "workspace_id": 2,
+            "display_id": 1,
+            "active_virtual_index": 0,
+            "strips": [{
+                "virtual_index": 0,
+                "columns": [{
+                    "Single": {
+                        "window_id": 1,
+                        "pid": 123,
+                        "psn": { "high": 0, "low": 1 },
+                        "bundle_id": "com.apple.Finder",
+                        "title": "Finder",
+                        "identifier": "finder-main",
+                        "role": "AXWindow",
+                        "subrole": "AXStandardWindow"
+                    }
+                }]
+            }]
+        }]
+    }"#;
+
+    let state: PaneruState = serde_json::from_str(json).expect("old state file should parse");
+    let SavedColumn::Single(window) = &state.workspaces[0].strips[0].columns[0] else {
+        panic!("expected a single-window column");
+    };
+    assert!(window.tags.is_empty());
 }

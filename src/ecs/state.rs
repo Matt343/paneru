@@ -17,7 +17,9 @@ use tracing::{debug, error, info, warn};
 
 use crate::ecs::layout::{Column, LayoutStrip, StackItem};
 use crate::ecs::params::Windows;
-use crate::ecs::{ActiveDisplayMarker, ActiveWorkspaceMarker, SelectedVirtualMarker, Unmanaged};
+use crate::ecs::{
+    ActiveDisplayMarker, ActiveWorkspaceMarker, SelectedVirtualMarker, Tags, Unmanaged,
+};
 use crate::manager::{Application, Display, WindowManager};
 use crate::platform::{Pid, ProcessSerialNumber, WinID, WorkspaceId};
 
@@ -102,6 +104,10 @@ pub struct SavedWindow {
     pub identifier: String,
     pub role: String,
     pub subrole: String,
+
+    // User-assigned tags, re-applied to matched windows on restore.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +152,8 @@ pub struct PaneruWindowState {
     pub title: String,
     pub focused: bool,
     pub floating: bool,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 impl From<IRect> for SavedRect {
@@ -164,10 +172,18 @@ impl SavedWindow {
         entity: Entity,
         windows: &Windows,
         apps: &Query<&Application>,
+        window_tags: &Query<&Tags>,
     ) -> Option<Self> {
         let window = windows.get(entity)?;
         let (_, _, app_entity) = windows.find_parent(window.id())?;
         let app = apps.get(app_entity).ok()?;
+
+        let mut tags_vec: Vec<String> = window_tags
+            .get(entity)
+            .map(|tags| tags.0.iter().cloned().collect())
+            .unwrap_or_default();
+        // Sort for deterministic state files (and snapshot comparisons).
+        tags_vec.sort();
 
         Some(Self {
             window_id: window.id(),
@@ -178,6 +194,7 @@ impl SavedWindow {
             identifier: window.identifier().unwrap_or_default(),
             role: window.role().unwrap_or_default(),
             subrole: window.subrole().unwrap_or_default(),
+            tags: tags_vec,
         })
     }
 
@@ -194,6 +211,7 @@ impl PaneruState {
         displays: &Query<(&Display, Entity, Has<ActiveDisplayMarker>)>,
         windows: &Windows,
         apps: &Query<&Application>,
+        window_tags: &Query<&Tags>,
     ) -> Self {
         let mut display_entity_ids = HashMap::new();
         let mut display_workspace_ids: HashMap<Entity, Vec<WorkspaceId>> = HashMap::new();
@@ -223,20 +241,23 @@ impl PaneruState {
             for col in strip.columns() {
                 let saved_col = match col {
                     Column::Single(entity) => {
-                        SavedWindow::from_entity(*entity, windows, apps).map(SavedColumn::Single)
+                        SavedWindow::from_entity(*entity, windows, apps, window_tags)
+                            .map(SavedColumn::Single)
                     }
                     Column::Stack(items) => {
                         let saved_items = items
                             .iter()
                             .filter_map(|item| match item {
                                 StackItem::Single(entity) => {
-                                    SavedWindow::from_entity(*entity, windows, apps)
+                                    SavedWindow::from_entity(*entity, windows, apps, window_tags)
                                         .map(SavedStackItem::Single)
                                 }
                                 StackItem::Tabs(tabs) => {
                                     let saved_tabs: Vec<_> = tabs
                                         .iter()
-                                        .filter_map(|&e| SavedWindow::from_entity(e, windows, apps))
+                                        .filter_map(|&e| {
+                                            SavedWindow::from_entity(e, windows, apps, window_tags)
+                                        })
                                         .collect();
                                     if saved_tabs.is_empty() {
                                         None
@@ -255,7 +276,9 @@ impl PaneruState {
                     Column::Tabs(tabs) => {
                         let saved_tabs: Vec<_> = tabs
                             .iter()
-                            .filter_map(|&e| SavedWindow::from_entity(e, windows, apps))
+                            .filter_map(|&e| {
+                                SavedWindow::from_entity(e, windows, apps, window_tags)
+                            })
                             .collect();
                         if saved_tabs.is_empty() {
                             None
@@ -263,8 +286,10 @@ impl PaneruState {
                             Some(SavedColumn::Tabs(saved_tabs))
                         }
                     }
-                    Column::Fullscren(entity) => SavedWindow::from_entity(*entity, windows, apps)
-                        .map(SavedColumn::Fullscreen),
+                    Column::Fullscren(entity) => {
+                        SavedWindow::from_entity(*entity, windows, apps, window_tags)
+                            .map(SavedColumn::Fullscreen)
+                    }
                 };
 
                 if let Some(sc) = saved_col {
@@ -509,6 +534,7 @@ impl PaneruQueryState {
         displays: &Query<(&Display, Entity, Has<ActiveDisplayMarker>)>,
         windows: &Windows,
         apps: &Query<&Application>,
+        window_tags: &Query<&Tags>,
         window_manager: &WindowManager,
     ) -> crate::errors::Result<Self> {
         let focused_entity = windows.focused().map(|(_, entity)| entity);
@@ -553,10 +579,16 @@ impl PaneruQueryState {
                     let bundle_id = app.bundle_id().unwrap_or_default().clone();
                     let app_name = app.name().to_string();
                     let title = window.title().unwrap_or_default();
+                    let mut tags_vec: Vec<String> = window_tags
+                        .get(entity)
+                        .map(|tags| tags.0.iter().cloned().collect())
+                        .unwrap_or_default();
+                    tags_vec.sort();
                     Some(PaneruWindowState {
                         window_id: window.id(),
                         bundle_id,
                         app_name,
+                        tags: tags_vec,
                         title,
                         focused: focused_entity == Some(entity),
                         floating: matches!(unmanaged, Some(Unmanaged::Floating)),
@@ -648,8 +680,9 @@ pub fn periodic_state_save(
     displays: Query<(&Display, Entity, Has<ActiveDisplayMarker>)>,
     windows: Windows,
     apps: Query<&Application>,
+    window_tags: Query<&Tags>,
 ) {
-    let state = PaneruState::extract(&workspaces, &displays, &windows, &apps);
+    let state = PaneruState::extract(&workspaces, &displays, &windows, &apps, &window_tags);
     let path = PaneruState::default_state_file_path();
     if let Err(e) = state.save_to_file(&path) {
         warn!("Failed to save state: {e}");
@@ -666,10 +699,11 @@ pub fn cleanup_on_exit(
     displays: Query<(&Display, Entity, Has<ActiveDisplayMarker>)>,
     windows: Windows,
     apps: Query<&Application>,
+    window_tags: Query<&Tags>,
 ) {
     if exit_events.read().next().is_some() {
         info!("Exiting, saving state...");
-        let state = PaneruState::extract(&workspaces, &displays, &windows, &apps);
+        let state = PaneruState::extract(&workspaces, &displays, &windows, &apps, &window_tags);
         let path = PaneruState::default_state_file_path();
         if let Err(e) = state.save_to_file(&path) {
             error!("Failed to save state on exit: {e}");
